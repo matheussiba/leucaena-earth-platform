@@ -477,23 +477,28 @@ export default function App() {
         </div>
       )}
 
-      {/* Migration notice — only on legacy /cmq mount */}
+      {/* Migration notice — only on legacy /cmq mount (very visible) */}
       {isLegacyCmqMount() && (
-        <div className="shrink-0 bg-amber-50 border-b border-amber-200 px-3 sm:px-5 py-1.5 text-xs text-amber-950">
-          <div className="w-full flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3">
-            <p className="leading-snug">
-              <span className="font-bold">Aviso:</span> este endereço{' '}
-              <span className="font-mono font-semibold">/cmq</span> será desativado em cerca de{' '}
-              <span className="font-semibold">2 semanas</span> (por volta de 2 de dezembro de 2026).
-              Use o novo caminho{' '}
-              <span className="font-mono font-semibold">/ws</span> — mesmos dados e funções.
-            </p>
+        <div className="shrink-0 z-40 bg-red-600 border-b-4 border-red-900 px-3 sm:px-5 py-3 text-sm sm:text-base text-white shadow-lg">
+          <div className="w-full flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4">
+            <div className="leading-snug space-y-1">
+              <p className="font-extrabold uppercase tracking-wide text-base sm:text-lg">
+                Atenção: use somente /ws
+              </p>
+              <p>
+                Este endereço <span className="font-mono font-bold bg-red-800/60 px-1 rounded">/cmq</span> será
+                desativado em cerca de <span className="font-extrabold underline">2 semanas</span> (por volta
+                de 2 de dezembro de 2026). A partir de agora use apenas{' '}
+                <span className="font-mono font-bold bg-white text-red-700 px-1.5 rounded">/ws</span> — mesmos
+                dados e funções.
+              </p>
+            </div>
             <a
               href="/ws/"
-              className="inline-flex items-center gap-1 shrink-0 self-start sm:self-auto px-2.5 py-1 rounded-md bg-amber-900 text-amber-50 font-semibold hover:bg-amber-800 transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 shrink-0 self-stretch sm:self-auto px-4 py-2.5 rounded-lg bg-white text-red-700 text-sm font-extrabold uppercase tracking-wide hover:bg-red-50 transition-colors shadow-md animate-pulse"
             >
-              Ir para /ws
-              <ExternalLink className="w-3 h-3" />
+              Abrir /ws agora
+              <ExternalLink className="w-4 h-4" />
             </a>
           </div>
         </div>

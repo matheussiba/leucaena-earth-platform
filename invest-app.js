@@ -1,14 +1,14 @@
 /**
  * SibaInvest at /invest. Same camouflage as /cmq: not linked from the public
  * site, X-Robots-Tag + meta robots noindex, optional Basic Auth (INVEST_PASSWORD).
- * Static files live in deleteme_invest/. Market cache is written under
+ * Static files live in deleteme/invest/. Market cache is written under
  * {DATA_PATH}/invest when DATA_PATH is set.
  */
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
-const INVEST_DIR = path.join(__dirname, 'deleteme_invest');
+const INVEST_DIR = path.join(__dirname, 'deleteme', 'invest');
 const SEED_DATA_DIR = path.join(INVEST_DIR, 'data');
 const CACHE_TTL = 4 * 60 * 60 * 1000;
 const SI_TTL = 6 * 60 * 60 * 1000;

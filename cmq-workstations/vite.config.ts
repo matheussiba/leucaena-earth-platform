@@ -4,7 +4,7 @@ import path from 'path';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  base: '/cmq/',
+  base: '/ws/',
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -12,7 +12,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: path.resolve(__dirname, '../deleteme_cmq'),
+    outDir: path.resolve(__dirname, '../deleteme/ws'),
     emptyOutDir: true,
   },
   server: {

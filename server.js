@@ -326,11 +326,11 @@ app.get(['/termos', '/privacidade', '/terms', '/privacy'], (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Internal scratch UI at /life (assets live in deleteme_x7k/, not linked
+// Internal scratch UI at /life (assets live in deleteme/life/, not linked
 // from the public site). Optional Basic Auth via LIFE_PASSWORD. Writable CSVs
 // go to {DATA_PATH}/life when DATA_PATH is set (same persistent disk as the DB).
 // ---------------------------------------------------------------------------
-const CP_DIR = path.join(__dirname, 'deleteme_x7k');
+const CP_DIR = path.join(__dirname, 'deleteme', 'life');
 const CP_PASSWORD = process.env.LIFE_PASSWORD || process.env.CP_PASSWORD || '';
 const CP_HOSTS = (process.env.LIFE_HOSTS || process.env.CP_HOSTS || '')
   .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -646,11 +646,11 @@ app.use('/life', cpGuard, (req, res, next) => {
 }, express.static(CP_DIR));
 
 // ---------------------------------------------------------------------------
-// Lab workstations scheduler: /cmq (legacy) + /ws (canonical mirror).
-// Same built assets (deleteme_cmq/) and same cmq_store SQLite state.
+// Lab workstations scheduler: /ws (canonical) + /cmq (legacy mirror).
+// Same built assets (deleteme/ws/) and same cmq_store SQLite state.
 // Optional Basic Auth via CMQ_PASSWORD (alias WS_PASSWORD).
 // ---------------------------------------------------------------------------
-const CMQ_DIR = path.join(__dirname, 'deleteme_cmq');
+const CMQ_DIR = path.join(__dirname, 'deleteme', 'ws');
 const CMQ_PASSWORD = process.env.WS_PASSWORD || process.env.CMQ_PASSWORD || '';
 /** Shared secret for machine agents (LAB_STORAGE_TOKEN preferred; CMQ_STORAGE_TOKEN still accepted). */
 const LAB_STORAGE_TOKEN =
@@ -677,21 +677,22 @@ function cmqGuard(req, res, next) {
   res.set('WWW-Authenticate', `Basic realm="${realm}", charset="UTF-8"`);
   return res.status(401).send('Authentication required.');
 }
-function sendCmqIndex(res) {
+/** Canonical SPA under /ws (built with base /ws/). */
+function sendWsIndex(res) {
   res.set('Cache-Control', 'no-store');
   return res.sendFile(path.join(CMQ_DIR, 'index.html'));
 }
-/** Same SPA under /ws with asset URLs rewritten from /cmq/ → /ws/. */
-function sendWsIndex(res) {
+/** Legacy /cmq mirror — rewrite asset URLs from /ws/ → /cmq/. */
+function sendCmqIndex(res) {
   try {
     const html = fs
       .readFileSync(path.join(CMQ_DIR, 'index.html'), 'utf8')
-      .split('/cmq/')
-      .join('/ws/');
+      .split('/ws/')
+      .join('/cmq/');
     res.set('Cache-Control', 'no-store');
     return res.type('html').send(html);
   } catch (e) {
-    return res.status(500).send('WS index unavailable');
+    return res.status(500).send('CMQ index unavailable');
   }
 }
 function cmqReadKey(key, fallback) {
@@ -886,11 +887,11 @@ function mountLabApp(prefix, sendIndex) {
 mountLabApp('/cmq', sendCmqIndex);
 mountLabApp('/ws', sendWsIndex);
 
-// Internal Inventário Florestal at /inventario (built assets in deleteme_inventario/).
+// Internal Inventário Florestal at /inventario (built assets in deleteme/inventario/).
 // Optional Basic Auth via INVENTARIO_PASSWORD. State lives in inventario_store
 // inside the same SQLite DB on DATA_PATH.
 // ---------------------------------------------------------------------------
-const INVENTARIO_DIR = path.join(__dirname, 'deleteme_inventario');
+const INVENTARIO_DIR = path.join(__dirname, 'deleteme', 'inventario');
 const INVENTARIO_PASSWORD = process.env.INVENTARIO_PASSWORD || '';
 const INVENTARIO_HOSTS = (process.env.INVENTARIO_HOSTS || '')
   .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -976,7 +977,7 @@ app.use('/inventario', inventarioGuard, (req, res, next) => {
   return res.status(404).end();
 });
 
-// Internal SibaInvest at /invest (assets in deleteme_invest/). Not linked from
+// Internal SibaInvest at /invest (assets in deleteme/invest/). Not linked from
 // the public site. Optional Basic Auth via INVEST_PASSWORD. See invest-app.js.
 require('./invest-app').registerInvest(app);
 

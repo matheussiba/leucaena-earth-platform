@@ -14,7 +14,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: path.resolve(rootDir, '../deleteme_inventario'),
+    outDir: path.resolve(rootDir, '../deleteme/inventario'),
     emptyOutDir: true,
   },
   server: {
