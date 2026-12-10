@@ -187,34 +187,77 @@ export const WorkstationsManagerModal: React.FC<WorkstationsManagerModalProps> =
         <div className="p-4 sm:p-5 space-y-5 text-xs overflow-y-auto flex-1">
           {/* Workstations List */}
           <div>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
               <span className="font-bold text-slate-800 text-xs">
                 Workstations Cadastradas ({filteredWorkstations.length}
                 {filterLab !== 'all' ? ` · ${workstations.length} no total` : ''})
               </span>
-              <div className="flex items-center gap-2">
-                <select
-                  value={filterLab}
-                  onChange={(e) => setFilterLab(e.target.value)}
-                  className="text-xs p-1.5 border border-slate-300 rounded-md bg-white text-slate-700 font-medium max-w-[160px]"
-                  title="Filtrar por laboratório"
-                >
-                  <option value="all">Todos os labs</option>
-                  {labOptions.map((id) => (
-                    <option key={id} value={id}>
-                      {id}
-                      {isLabDisabled(id) ? ' (off)' : ''}
-                    </option>
-                  ))}
-                </select>
+              <button
+                type="button"
+                onClick={startCreate}
+                className="px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md flex items-center gap-1 shadow-2xs transition-colors self-start sm:self-auto"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Adicionar Máquina</span>
+              </button>
+            </div>
+
+            <div className="mb-3 p-2.5 rounded-lg border border-slate-200 bg-slate-50 space-y-1.5">
+              <label
+                htmlFor="ws-lab-filter"
+                className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700"
+              >
+                <Building2 className="w-3.5 h-3.5 text-blue-600" />
+                Filtrar por laboratório
+              </label>
+              <select
+                id="ws-lab-filter"
+                value={filterLab}
+                onChange={(e) => setFilterLab(e.target.value)}
+                className="w-full p-2 border border-slate-300 rounded-md bg-white text-xs font-medium text-slate-800 focus:border-blue-500 focus:outline-none"
+              >
+                <option value="all">Todos os labs</option>
+                {labOptions.map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                    {isLabDisabled(id) ? ' — off no cronograma' : ''}
+                  </option>
+                ))}
+              </select>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
                 <button
                   type="button"
-                  onClick={startCreate}
-                  className="px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md flex items-center gap-1 shadow-2xs transition-colors"
+                  onClick={() => setFilterLab('all')}
+                  className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors ${
+                    filterLab === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Adicionar Máquina</span>
+                  Todos
                 </button>
+                {labOptions.map((id) => (
+                  <button
+                    key={`chip-${id}`}
+                    type="button"
+                    onClick={() => setFilterLab(id)}
+                    title={
+                      isLabDisabled(id)
+                        ? `“${id}” está off — ligue em Laboratórios para o cronograma`
+                        : id
+                    }
+                    className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors ${
+                      filterLab === id
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : isLabDisabled(id)
+                        ? 'bg-slate-100 text-slate-400 border-slate-200'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {id}
+                    {isLabDisabled(id) ? ' · off' : ''}
+                  </button>
+                ))}
               </div>
             </div>
 

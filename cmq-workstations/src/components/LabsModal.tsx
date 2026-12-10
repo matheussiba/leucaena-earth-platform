@@ -131,7 +131,14 @@ export const LabsModal: React.FC<LabsModalProps> = ({
                       {!enabled ? ' · off no cronograma' : ''}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-wide ${
+                        enabled ? 'text-emerald-700' : 'text-slate-400'
+                      }`}
+                    >
+                      {enabled ? 'On' : 'Off'}
+                    </span>
                     <button
                       type="button"
                       role="switch"
@@ -142,19 +149,15 @@ export const LabsModal: React.FC<LabsModalProps> = ({
                           ? 'Desligar no cronograma'
                           : 'Ligar no cronograma'
                       }
-                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
                         enabled ? 'bg-emerald-500' : 'bg-slate-300'
                       }`}
                     >
                       <span
-                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                          enabled ? 'translate-x-4.5' : 'translate-x-1'
+                        aria-hidden
+                        className={`pointer-events-none absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow-md ring-1 ring-black/5 transition-transform duration-200 ease-out ${
+                          enabled ? 'translate-x-5' : 'translate-x-0'
                         }`}
-                        style={{
-                          transform: enabled
-                            ? 'translateX(18px)'
-                            : 'translateX(4px)',
-                        }}
                       />
                     </button>
                     {canDelete ? (

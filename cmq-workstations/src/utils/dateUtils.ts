@@ -18,6 +18,26 @@ export function formatDateShort(isoString: string): string {
   }
 }
 
+/** End label for calendar blocks, e.g. "12/12/2026 – 18:00" */
+export function formatEndDateTime(isoString: string): string {
+  try {
+    const d = new Date(isoString);
+    if (Number.isNaN(d.getTime())) return '—';
+    const date = d.toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+    const time = d.toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return `${date} – ${time}`;
+  } catch {
+    return '—';
+  }
+}
+
 export function formatDateFull(date: Date): string {
   try {
     return date.toLocaleDateString('pt-BR', {
