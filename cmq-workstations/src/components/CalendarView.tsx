@@ -519,7 +519,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       {opts?.sharedHalf && (
                         <Share2 className="w-3 h-3 text-indigo-600 shrink-0" />
                       )}
-                      {res.isActiveNow && opts?.sharedHalf && (
+                      {res.isActiveNow && res.isSharedUse && (
                         <span
                           className="inline-flex items-center gap-0.5 px-1 py-px rounded bg-rose-500 text-white text-[8px] font-extrabold uppercase shrink-0"
                           title="Pessoa ativa na tela agora"
@@ -536,30 +536,43 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           <AlertTriangle className="w-3.5 h-3.5 text-amber-500 fill-amber-100 shrink-0" />
                         </span>
                       )}
-                      {opts?.sharedHalf &&
-                        baseStyle.isLive &&
-                        onToggleActiveNow && (
-                          <button
-                            type="button"
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleActiveNow(res.id, !res.isActiveNow);
-                            }}
-                            className={`shrink-0 px-1 py-0.5 rounded text-[8px] font-bold border transition-colors ${
-                              res.isActiveNow
-                                ? 'bg-rose-600 text-white border-rose-700'
-                                : 'bg-white/90 text-slate-700 border-slate-300 hover:bg-rose-50'
+                      {res.isSharedUse && onToggleActiveNow && (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={Boolean(res.isActiveNow)}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleActiveNow(res.id, !res.isActiveNow);
+                          }}
+                          className="shrink-0 flex items-center gap-1"
+                          title={
+                            res.isActiveNow
+                              ? 'Desligar: não estou mais na tela'
+                              : 'Ligar: estou ativo na tela (evita que outro quique)'
+                          }
+                        >
+                          <span
+                            className={`text-[8px] font-bold uppercase ${
+                              res.isActiveNow ? 'text-rose-700' : 'text-slate-500'
                             }`}
-                            title={
-                              res.isActiveNow
-                                ? 'Desligar: não estou mais na tela'
-                                : 'Ligar: estou ativo na tela (evita que outro quique)'
-                            }
                           >
-                            {res.isActiveNow ? 'Ativo ✓' : 'Ativo?'}
-                          </button>
-                        )}
+                            Ativo
+                          </span>
+                          <span
+                            className={`relative h-4 w-7 rounded-full transition-colors ${
+                              res.isActiveNow ? 'bg-rose-500' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform ${
+                                res.isActiveNow ? 'translate-x-3' : 'translate-x-0'
+                              }`}
+                            />
+                          </span>
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="text-[9px] opacity-85 font-mono truncate">
@@ -590,7 +603,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   className="absolute bottom-0.5 right-1 z-20 max-w-[calc(100%-0.5rem)] pointer-events-none"
                   title={`Término: ${formatEndDateTime(res.endTime)}`}
                 >
-                  <span className="block text-right font-mono text-[8px] sm:text-[9px] font-semibold leading-tight tabular-nums text-slate-700/90 bg-white/75 px-1 py-px rounded truncate">
+                  <span className="block text-right font-mono text-[10px] sm:text-[11px] font-bold leading-tight tabular-nums text-slate-800 bg-white/85 px-1 py-0.5 rounded truncate shadow-2xs">
                     {formatEndDateTime(res.endTime)}
                   </span>
                 </div>
@@ -1087,8 +1100,31 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                   })}
                                 </div>
 
+                                {/* Now line (hoje) — same idea as day view */}
+                                {(() => {
+                                  const nowMs = now.getTime();
+                                  if (
+                                    nowMs < periodOrigin.getTime() ||
+                                    nowMs >= periodEnd.getTime()
+                                  ) {
+                                    return null;
+                                  }
+                                  const leftPct =
+                                    ((nowMs - periodOrigin.getTime()) / periodMs) *
+                                    100;
+                                  return (
+                                    <div
+                                      className="absolute top-0 bottom-0 w-0.5 bg-rose-500 z-30 pointer-events-none"
+                                      style={{ left: `${leftPct}%` }}
+                                      title={`Agora · ${formatTime(now.toISOString())}`}
+                                    >
+                                      <div className="absolute -top-0.5 -left-1 w-2.5 h-2.5 rounded-full bg-rose-500 shadow-sm" />
+                                    </div>
+                                  );
+                                })()}
+
                                 {/* Continuous reservation bars (time-proportional across days) */}
-                                <div className="absolute inset-x-0 top-1 bottom-1 pointer-events-none">
+                                <div className="absolute inset-x-0 top-1 bottom-1 pointer-events-none z-10">
                                   {placed.map(({ res, lane }) => {
                                     const rStart = Math.max(
                                       new Date(res.startTime).getTime(),
@@ -1169,36 +1205,60 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                             {res.researcherName}
                                           </span>
                                         </div>
-                                        <div className="flex items-end justify-between gap-1 min-w-0">
+                                        <div className="flex items-end justify-between gap-1 min-w-0 pr-14">
                                           <span className="text-[8px] sm:text-[9px] font-mono opacity-80 truncate">
                                             {formatTime(res.startTime)}
                                             {spansDays ? ' →' : `–${formatTime(res.endTime)}`}
                                           </span>
-                                          <span className="text-[8px] sm:text-[9px] font-mono font-semibold tabular-nums text-slate-700/90 shrink-0 truncate max-w-[55%]">
+                                          <span className="text-[9px] sm:text-[10px] font-mono font-bold tabular-nums text-slate-800 shrink-0 truncate max-w-[55%]">
                                             {formatEndDateTime(res.endTime)}
                                           </span>
                                         </div>
-                                        {res.isSharedUse &&
-                                          baseStyle.isLive &&
-                                          onToggleActiveNow && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                onToggleActiveNow(
-                                                  res.id,
-                                                  !res.isActiveNow
-                                                );
-                                              }}
-                                              className={`absolute top-1 right-1 px-1 py-0.5 rounded text-[8px] font-bold border ${
+                                        {res.isSharedUse && onToggleActiveNow && (
+                                          <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={Boolean(res.isActiveNow)}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              onToggleActiveNow(
+                                                res.id,
+                                                !res.isActiveNow
+                                              );
+                                            }}
+                                            className="absolute top-1 right-1 flex items-center gap-1 z-10"
+                                            title={
+                                              res.isActiveNow
+                                                ? 'Desligar: não estou mais na tela'
+                                                : 'Ligar: estou ativo na tela'
+                                            }
+                                          >
+                                            <span
+                                              className={`text-[8px] font-bold uppercase ${
                                                 res.isActiveNow
-                                                  ? 'bg-rose-600 text-white border-rose-700'
-                                                  : 'bg-white/90 text-slate-700 border-slate-300'
+                                                  ? 'text-rose-700'
+                                                  : 'text-slate-500'
                                               }`}
                                             >
-                                              {res.isActiveNow ? 'Ativo ✓' : 'Ativo?'}
-                                            </button>
-                                          )}
+                                              Ativo
+                                            </span>
+                                            <span
+                                              className={`relative h-4 w-7 rounded-full transition-colors ${
+                                                res.isActiveNow
+                                                  ? 'bg-rose-500'
+                                                  : 'bg-slate-300'
+                                              }`}
+                                            >
+                                              <span
+                                                className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform ${
+                                                  res.isActiveNow
+                                                    ? 'translate-x-3'
+                                                    : 'translate-x-0'
+                                                }`}
+                                              />
+                                            </span>
+                                          </button>
+                                        )}
                                       </div>
                                     );
                                   })}

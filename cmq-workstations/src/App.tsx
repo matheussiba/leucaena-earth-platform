@@ -330,9 +330,12 @@ export default function App() {
 
   const handleToggleActiveNow = (reservationId: string, active: boolean) => {
     commitReservations((prev) =>
-      prev.map((r) =>
-        r.id === reservationId ? { ...r, isActiveNow: active } : r
-      )
+      prev.map((r) => {
+        if (r.id !== reservationId) return r;
+        // Only meaningful for shared-use bookings; force off otherwise
+        if (!r.isSharedUse) return { ...r, isActiveNow: false };
+        return { ...r, isActiveNow: active };
+      })
     );
   };
 

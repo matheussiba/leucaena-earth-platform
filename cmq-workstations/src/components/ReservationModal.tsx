@@ -555,6 +555,11 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
             : undefined,
         seriesId: isEditing ? editingReservation!.seriesId : undefined,
         ...sharedFields,
+        // Presence defaults off; only keep when editing a still-shared booking
+        isActiveNow:
+          sharedFields.isSharedUse && isEditing
+            ? Boolean(editingReservation?.isActiveNow)
+            : false,
       });
     } else {
       let rolling = [...reservations];
@@ -596,6 +601,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
           nonFairUseReasons: v.isNonFairUse ? v.fairUseViolations : undefined,
           seriesId,
           ...shared,
+          isActiveNow: false,
         };
         drafts.push(draft);
         rolling = [
