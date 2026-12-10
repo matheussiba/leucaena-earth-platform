@@ -52,8 +52,9 @@ export default function App() {
   const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>(seed.activityLog);
   const [rules, setRules] = useState<FairUseRules>(seed.rules);
   const [labs, setLabs] = useState<LabId[]>(seed.labs);
+  const [disabledLabs, setDisabledLabs] = useState<LabId[]>(seed.disabledLabs || []);
   const [storageLatest, setStorageLatest] = useState<StorageLatestMap>(seed.storageLatest || {});
-  const [hydrated, setHydrated] = useState(false);
+  const [persistEnabled, setPersistEnabled] = useState(false);
 
   // 2. Modals state
   const [isReservationModalOpen, setIsReservationModalOpen] = useState(false);
@@ -62,6 +63,7 @@ export default function App() {
   const [modalDate, setModalDate] = useState<Date | undefined>(undefined);
   const [modalHour, setModalHour] = useState<number | undefined>(undefined);
   const [modalEndHour, setModalEndHour] = useState<number | undefined>(undefined);
+  const [lockWorkstationPicker, setLockWorkstationPicker] = useState(false);
   const [editingReservation, setEditingReservation] = useState<Reservation | null>(null);
 
   const [isRulesModalOpen, setIsRulesModalOpen] = useState(false);
@@ -98,7 +100,7 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // Load shared state from the platform DB (survives deploys on DATA_PATH).
+  // Load shared state from /ws/api/state (Netlify Blobs, or SQLite when served by Express).
   useEffect(() => {
     let cancelled = false;
     loadState()
@@ -111,18 +113,20 @@ export default function App() {
         setActivityLog(state.activityLog || []);
         setRules(state.rules);
         setLabs(state.labs?.length ? state.labs : DEFAULT_LABS);
+        setDisabledLabs(state.disabledLabs || []);
         setStorageLatest(state.storageLatest || {});
-        setHydrated(true);
+        setPersistEnabled(true);
       })
       .catch(() => {
-        if (!cancelled) setHydrated(true);
+        // Keep the screen usable, but do not write the empty seed back over stored state.
+        if (!cancelled) showToast('Falha ao carregar. Alterações não serão salvas.');
       });
     return () => { cancelled = true; };
   }, []);
 
-  // Persist to server after local edits (debounced).
+  // Persist to /ws/api/state after local edits (debounced).
   useEffect(() => {
-    if (!hydrated) return;
+    if (!persistEnabled) return;
     const t = window.setTimeout(() => {
       saveState({
         workstations,
@@ -132,12 +136,13 @@ export default function App() {
         activityLog,
         rules,
         labs: collectLabs(labs, workstations),
+        disabledLabs,
       }).catch(() => {
         showToast('Falha ao salvar no servidor. Tente de novo.');
       });
     }, 400);
     return () => window.clearTimeout(t);
-  }, [workstations, members, reservations, deletionLog, activityLog, rules, labs, hydrated]);
+  }, [workstations, members, reservations, deletionLog, activityLog, rules, labs, disabledLabs, persistEnabled]);
 
   const registeredLabs = useMemo(
     () => collectLabs(labs, workstations),
@@ -161,6 +166,24 @@ export default function App() {
     showToast(`Laboratório “${next}” adicionado.`);
   };
 
+  const handleToggleLabEnabled = (labName: LabId, enabled: boolean) => {
+    const target = (labName || '').trim();
+    if (!target || target === UNALLOCATED_LAB) return;
+    setDisabledLabs((prev) => {
+      const without = prev.filter((l) => l.toLowerCase() !== target.toLowerCase());
+      return enabled ? without : [...without, target];
+    });
+    pushActivity(
+      enabled ? 'lab_enabled' : 'lab_disabled',
+      `Laboratório “${target}” ${enabled ? 'ligado' : 'desligado'} no cronograma`
+    );
+    showToast(
+      enabled
+        ? `“${target}” ligado no cronograma.`
+        : `“${target}” desligado — some do cronograma.`
+    );
+  };
+
   const handleDeleteLab = (labName: LabId) => {
     const target = (labName || '').trim();
     if (!target || target === UNALLOCATED_LAB) return;
@@ -179,6 +202,9 @@ export default function App() {
       const next = prev.filter((l) => l !== target && l !== UNALLOCATED_LAB);
       return next.length ? next : [...DEFAULT_LABS];
     });
+    setDisabledLabs((prev) =>
+      prev.filter((l) => l.toLowerCase() !== target.toLowerCase())
+    );
     pushActivity(
       'lab_deleted',
       `Laboratório “${target}” excluído` +
@@ -191,6 +217,11 @@ export default function App() {
     );
   };
 
+  const disabledLabSet = useMemo(
+    () => new Set(disabledLabs.map((l) => l.toLowerCase())),
+    [disabledLabs]
+  );
+
   // Compute live workstations with dynamic occupancy status
   const liveWorkstations = useMemo(() => {
     return workstations.map((ws) => {
@@ -202,12 +233,31 @@ export default function App() {
     });
   }, [workstations, reservations]);
 
-  const inUseCount = liveWorkstations.filter((ws) => ws.status === 'in_use').length;
+  /** Cronograma: hide machines whose lab is turned off */
+  const scheduleWorkstations = useMemo(
+    () =>
+      liveWorkstations.filter(
+        (ws) => !disabledLabSet.has(normalizeLab(ws.lab).toLowerCase())
+      ),
+    [liveWorkstations, disabledLabSet]
+  );
+
+  const scheduleLabs = useMemo(
+    () =>
+      registeredLabs.filter(
+        (l) =>
+          l === UNALLOCATED_LAB || !disabledLabSet.has(l.toLowerCase())
+      ),
+    [registeredLabs, disabledLabSet]
+  );
+
+  const inUseCount = scheduleWorkstations.filter((ws) => ws.status === 'in_use').length;
 
   // Handlers
   const handleOpenNewReservation = (wsId?: string) => {
     setEditingReservation(null);
-    setModalWorkstationId(wsId || workstations[0]?.id);
+    setModalWorkstationId(wsId || scheduleWorkstations[0]?.id || workstations[0]?.id);
+    setLockWorkstationPicker(Boolean(wsId));
     setReservationModalType('scheduled');
     setModalDate(new Date());
     setModalHour(new Date().getHours() + 1);
@@ -217,7 +267,8 @@ export default function App() {
 
   const handleOpenQuickCheckIn = (wsId?: string) => {
     setEditingReservation(null);
-    setModalWorkstationId(wsId || workstations[0]?.id);
+    setModalWorkstationId(wsId || scheduleWorkstations[0]?.id || workstations[0]?.id);
+    setLockWorkstationPicker(Boolean(wsId));
     setReservationModalType('instant_checkin');
     setModalDate(new Date());
     setIsReservationModalOpen(true);
@@ -226,6 +277,7 @@ export default function App() {
   const handleTimelineSlotClick = (wsId: string, date: Date, startHour: number, endHour?: number) => {
     setEditingReservation(null);
     setModalWorkstationId(wsId);
+    setLockWorkstationPicker(true);
     setReservationModalType('scheduled');
     setModalDate(date);
     setModalHour(startHour);
@@ -236,6 +288,7 @@ export default function App() {
   const handleOpenEditReservation = (res: Reservation) => {
     setEditingReservation(res);
     setModalWorkstationId(res.workstationId);
+    setLockWorkstationPicker(true);
     setReservationModalType(res.type === 'instant_checkin' ? 'instant_checkin' : 'scheduled');
     setModalDate(new Date(res.startTime));
     setModalHour(new Date(res.startTime).getHours());
@@ -273,6 +326,14 @@ export default function App() {
       return next;
     });
     return next;
+  };
+
+  const handleToggleActiveNow = (reservationId: string, active: boolean) => {
+    commitReservations((prev) =>
+      prev.map((r) =>
+        r.id === reservationId ? { ...r, isActiveNow: active } : r
+      )
+    );
   };
 
   const handleCreateReservation = (
@@ -512,7 +573,7 @@ export default function App() {
         onOpenWorkstations={() => setIsWorkstationsModalOpen(true)}
         onOpenLabs={() => setIsLabsModalOpen(true)}
         onOpenStats={() => setIsStatsModalOpen(true)}
-        totalWorkstations={liveWorkstations.length}
+        totalWorkstations={scheduleWorkstations.length}
         inUseCount={inUseCount}
       />
 
@@ -520,14 +581,15 @@ export default function App() {
       <main className="flex-1 min-h-0 overflow-hidden w-full px-1.5 sm:px-2.5 py-1.5 sm:py-2 flex flex-col">
         <div className="flex-1 min-h-0 flex flex-col">
           <CalendarView
-            workstations={liveWorkstations}
+            workstations={scheduleWorkstations}
             reservations={reservations}
-            labs={registeredLabs}
+            labs={scheduleLabs}
             storageLatest={storageLatest}
             onSlotClick={handleTimelineSlotClick}
             onReservationClick={handleReservationClick}
             onQuickCheckIn={handleOpenQuickCheckIn}
             onWorkstationInfo={(ws) => setInfoWorkstationId(ws.id)}
+            onToggleActiveNow={handleToggleActiveNow}
           />
         </div>
       </main>
@@ -579,23 +641,25 @@ export default function App() {
         key={
           editingReservation
             ? `edit-${editingReservation.id}`
-            : `new-${reservationModalType}-${modalWorkstationId ?? 'x'}-${modalDate?.getTime() ?? 0}-${modalHour ?? ''}`
+            : `new-${reservationModalType}-${modalWorkstationId ?? 'x'}-${modalDate?.getTime() ?? 0}-${modalHour ?? ''}-${lockWorkstationPicker}`
         }
         isOpen={isReservationModalOpen}
         onClose={() => {
           setIsReservationModalOpen(false);
           setEditingReservation(null);
+          setLockWorkstationPicker(false);
         }}
-        workstations={liveWorkstations}
+        workstations={scheduleWorkstations.length ? scheduleWorkstations : liveWorkstations}
         reservations={reservations}
         members={members}
-        labs={registeredLabs}
+        labs={scheduleLabs.length ? scheduleLabs : registeredLabs}
         rules={rules}
         initialWorkstationId={modalWorkstationId}
         initialDate={modalDate}
         initialHour={modalHour}
         initialEndHour={modalEndHour}
         initialType={reservationModalType}
+        lockWorkstation={lockWorkstationPicker}
         editingReservation={editingReservation}
         onAddMember={handleAddMember}
         onSubmit={handleCreateReservation}
@@ -626,6 +690,7 @@ export default function App() {
         onClose={() => setIsWorkstationsModalOpen(false)}
         workstations={liveWorkstations}
         labs={registeredLabs}
+        disabledLabs={disabledLabs}
         onSaveWorkstation={handleSaveWorkstation}
         onDeleteWorkstation={handleDeleteWorkstation}
         onAddLab={handleAddLab}
@@ -646,9 +711,11 @@ export default function App() {
         isOpen={isLabsModalOpen}
         onClose={() => setIsLabsModalOpen(false)}
         labs={registeredLabs}
+        disabledLabs={disabledLabs}
         machineCounts={labMachineCounts}
         onAddLab={handleAddLab}
         onDeleteLab={handleDeleteLab}
+        onToggleLabEnabled={handleToggleLabEnabled}
       />
 
       <StatsModal

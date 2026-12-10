@@ -12,18 +12,22 @@ interface LabsModalProps {
   isOpen: boolean;
   onClose: () => void;
   labs: LabId[];
+  disabledLabs: LabId[];
   machineCounts: Record<string, number>;
   onAddLab: (lab: LabId) => void;
   onDeleteLab: (lab: LabId) => void;
+  onToggleLabEnabled: (lab: LabId, enabled: boolean) => void;
 }
 
 export const LabsModal: React.FC<LabsModalProps> = ({
   isOpen,
   onClose,
   labs,
+  disabledLabs,
   machineCounts,
   onAddLab,
   onDeleteLab,
+  onToggleLabEnabled,
 }) => {
   const [newLabName, setNewLabName] = useState('');
 
@@ -31,6 +35,7 @@ export const LabsModal: React.FC<LabsModalProps> = ({
 
   const managedLabs = labs.filter((l) => l !== UNALLOCATED_LAB);
   const unallocatedCount = machineCounts[UNALLOCATED_LAB] || 0;
+  const disabledSet = new Set(disabledLabs.map((l) => l.toLowerCase()));
 
   const handleAdd = () => {
     const next = (newLabName || '').trim();
@@ -71,9 +76,10 @@ export const LabsModal: React.FC<LabsModalProps> = ({
 
         <div className="p-4 sm:p-5 space-y-4 text-xs overflow-y-auto flex-1">
           <p className="text-[11px] text-slate-600 leading-relaxed">
-            Ao excluir um laboratório, as máquinas vão para{' '}
+            Desligue um laboratório para escondê-lo (e as máquinas) do cronograma.
+            Em <span className="font-semibold text-slate-800">Gerenciar Baias</span> ele
+            continua listado, em cinza. Excluir move as máquinas para{' '}
             <span className="font-semibold text-slate-800">{UNALLOCATED_LAB}</span>.
-            Esse grupo só aparece no site enquanto tiver máquinas.
           </p>
 
           <div className="flex gap-2">
@@ -87,7 +93,7 @@ export const LabsModal: React.FC<LabsModalProps> = ({
                   handleAdd();
                 }
               }}
-              placeholder="ex: CePE-Geo"
+              placeholder="ex: Novo Lab"
               className="flex-1 min-w-0 p-2 border border-slate-300 rounded-md bg-white text-xs font-medium"
             />
             <button
@@ -104,10 +110,15 @@ export const LabsModal: React.FC<LabsModalProps> = ({
             {managedLabs.map((lab) => {
               const count = machineCounts[lab] || 0;
               const canDelete = managedLabs.length > 1 || lab !== DEFAULT_LAB;
+              const enabled = !disabledSet.has(lab.toLowerCase());
               return (
                 <div
                   key={lab}
-                  className="flex items-center justify-between gap-2 p-3 rounded-lg border border-slate-200 bg-white"
+                  className={`flex items-center justify-between gap-2 p-3 rounded-lg border ${
+                    enabled
+                      ? 'border-slate-200 bg-white'
+                      : 'border-slate-200 bg-slate-50 opacity-80'
+                  }`}
                 >
                   <div className="min-w-0 flex items-center gap-2">
                     <span
@@ -117,26 +128,54 @@ export const LabsModal: React.FC<LabsModalProps> = ({
                     </span>
                     <span className="text-[11px] text-slate-500">
                       {count} {count === 1 ? 'máquina' : 'máquinas'}
+                      {!enabled ? ' · off no cronograma' : ''}
                     </span>
                   </div>
-                  {canDelete ? (
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => {
-                        const msg =
-                          count > 0
-                            ? `Excluir “${lab}”? ${count} máquina(s) vão para “${UNALLOCATED_LAB}”.`
-                            : `Excluir laboratório “${lab}”?`;
-                        if (confirm(msg)) onDeleteLab(lab);
-                      }}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded transition-colors"
-                      title="Excluir laboratório"
+                      role="switch"
+                      aria-checked={enabled}
+                      onClick={() => onToggleLabEnabled(lab, !enabled)}
+                      title={
+                        enabled
+                          ? 'Desligar no cronograma'
+                          : 'Ligar no cronograma'
+                      }
+                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                        enabled ? 'bg-emerald-500' : 'bg-slate-300'
+                      }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                          enabled ? 'translate-x-4.5' : 'translate-x-1'
+                        }`}
+                        style={{
+                          transform: enabled
+                            ? 'translateX(18px)'
+                            : 'translateX(4px)',
+                        }}
+                      />
                     </button>
-                  ) : (
-                    <span className="text-[10px] text-slate-400 px-1">principal</span>
-                  )}
+                    {canDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const msg =
+                            count > 0
+                              ? `Excluir “${lab}”? ${count} máquina(s) vão para “${UNALLOCATED_LAB}”.`
+                              : `Excluir laboratório “${lab}”?`;
+                          if (confirm(msg)) onDeleteLab(lab);
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded transition-colors"
+                        title="Excluir laboratório"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    ) : (
+                      <span className="text-[10px] text-slate-400 px-1">principal</span>
+                    )}
+                  </div>
                 </div>
               );
             })}

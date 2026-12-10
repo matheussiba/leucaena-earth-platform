@@ -12,6 +12,7 @@ import {
 import {
   formatTime,
   formatDateFull,
+  formatDateShort,
   isSameDay,
   formatBayLabel,
   getCurrentActiveReservation,
@@ -29,8 +30,8 @@ import {
   Calendar as CalendarIcon, 
   Plus, 
   AlertTriangle,
-  Monitor,
   Share2,
+  Radio,
 } from 'lucide-react';
 
 export const LabTag: React.FC<{ lab?: string | null; className?: string }> = ({
@@ -100,6 +101,8 @@ interface CalendarViewProps {
   onQuickCheckIn?: (workstationId: string) => void;
   /** Click bay photo -> read-only machine info */
   onWorkstationInfo?: (workstation: Workstation) => void;
+  /** Toggle presence on shared-use bookings */
+  onToggleActiveNow?: (reservationId: string, active: boolean) => void;
 }
 
 export const CalendarView: React.FC<CalendarViewProps> = ({
@@ -110,6 +113,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onSlotClick,
   onReservationClick,
   onWorkstationInfo,
+  onToggleActiveNow,
 }) => {
   const [viewMode, setViewMode] = useState<CalendarViewMode>('day');
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
@@ -292,29 +296,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return d;
   });
 
-  // 3. MONTH VIEW
+  // 3. MONTH VIEW — one column per day of the month
   const year = selectedDate.getFullYear();
   const month = selectedDate.getMonth();
-  const firstDayOfMonth = new Date(year, month, 1);
-  const startDayOfWeek = (firstDayOfMonth.getDay() + 6) % 7;
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-
-  const monthCells: { date: Date; isCurrentMonth: boolean }[] = [];
-  for (let i = startDayOfWeek - 1; i >= 0; i--) {
-    const d = new Date(year, month, -i);
-    monthCells.push({ date: d, isCurrentMonth: false });
-  }
-  for (let day = 1; day <= daysInMonth; day++) {
-    const d = new Date(year, month, day);
-    monthCells.push({ date: d, isCurrentMonth: true });
-  }
-  const remaining = 35 - monthCells.length;
-  if (remaining > 0) {
-    for (let day = 1; day <= remaining; day++) {
-      const d = new Date(year, month + 1, day);
-      monthCells.push({ date: d, isCurrentMonth: false });
-    }
-  }
+  const monthDays = Array.from({ length: daysInMonth }, (_, i) => {
+    const d = new Date(year, month, i + 1);
+    d.setHours(0, 0, 0, 0);
+    return d;
+  });
 
   // Base styles: only green (live) and blue (scheduled), NO yellow!
   const getBaseStyle = (res: Reservation) => {
@@ -518,7 +508,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               >
                 <div
                   style={{ width: `${hasSplitExcess ? splitPercent : 100}%` }}
-                  className="p-1 flex flex-col justify-between min-w-0 h-full overflow-hidden"
+                  className="p-1 flex flex-col justify-between min-w-0 h-full overflow-hidden relative"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-bold text-[11px] truncate flex items-center gap-1">
@@ -528,6 +518,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       {opts?.sharedHalf && (
                         <Share2 className="w-3 h-3 text-indigo-600 shrink-0" />
                       )}
+                      {res.isActiveNow && opts?.sharedHalf && (
+                        <span
+                          className="inline-flex items-center gap-0.5 px-1 py-px rounded bg-rose-500 text-white text-[8px] font-extrabold uppercase shrink-0"
+                          title="Pessoa ativa na tela agora"
+                        >
+                          <Radio className="w-2.5 h-2.5" />
+                          Ativo
+                        </span>
+                      )}
                       <span className="truncate">{res.researcherName}</span>
                     </span>
                     {isEntirelyExcess && (
@@ -536,13 +535,39 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="text-[9px] opacity-85 font-mono truncate">
-                    {formatTime(new Date(segStart).toISOString())} -{' '}
-                    {formatTime(
-                      hasSplitExcess && threshold
-                        ? threshold.toISOString()
-                        : new Date(segEnd).toISOString()
-                    )}
+                  <div className="text-[9px] opacity-85 font-mono truncate flex items-end justify-between gap-1">
+                    <span className="truncate">
+                      {formatTime(new Date(segStart).toISOString())} -{' '}
+                      {formatTime(
+                        hasSplitExcess && threshold
+                          ? threshold.toISOString()
+                          : new Date(segEnd).toISOString()
+                      )}
+                    </span>
+                    {opts?.sharedHalf &&
+                      baseStyle.isLive &&
+                      onToggleActiveNow && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleActiveNow(res.id, !res.isActiveNow);
+                          }}
+                          className={`shrink-0 px-1 py-0.5 rounded text-[8px] font-bold border transition-colors ${
+                            res.isActiveNow
+                              ? 'bg-rose-600 text-white border-rose-700'
+                              : 'bg-white/90 text-slate-700 border-slate-300 hover:bg-rose-50'
+                          }`}
+                          title={
+                            res.isActiveNow
+                              ? 'Desligar: não estou mais na tela'
+                              : 'Ligar: estou ativo na tela (evita que outro quique)'
+                          }
+                        >
+                          {res.isActiveNow ? 'Ativo ✓' : 'Ativo?'}
+                        </button>
+                      )}
                   </div>
                 </div>
                 {hasSplitExcess && (
@@ -762,7 +787,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             return (
                               <div
                                 key={ws.id}
-                                className={`${ROW_H} px-1 py-1 flex flex-col items-center justify-center gap-0.5 border-b border-slate-100 bg-white`}
+                                className={`${ROW_H} px-1 py-1 flex flex-col items-center justify-center gap-0.5 border-b border-slate-100 bg-white relative`}
                               >
                                 <WorkstationThumbnail
                                   workstation={ws}
@@ -804,6 +829,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                     {storageLabel}
                                   </div>
                                 ) : null}
+                                {activeRes && (
+                                  <div
+                                    className="absolute bottom-0.5 right-0.5 font-mono text-[7px] sm:text-[8px] font-bold text-slate-600 leading-none tabular-nums bg-white/90 px-0.5 rounded"
+                                    title={`Fim do processamento: ${formatDateShort(activeRes.endTime)} ${formatTime(activeRes.endTime)}`}
+                                  >
+                                    {formatDateShort(activeRes.endTime)}
+                                  </div>
+                                )}
                               </div>
                             );
                           })}
@@ -862,261 +895,240 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       })()}
 
       {/* --------------------------------------------------------------------- */}
-      {/* 2. SEMANA VIEW: 7-Day Grid */}
+      {/* 2–3. SEMANA / MÊS — baias nas linhas, dias nas colunas (full desktop) */}
       {/* --------------------------------------------------------------------- */}
-      {viewMode === 'week' && (
-        <div className="flex-1 min-h-0 bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col">
-          <div className="flex-1 min-h-0 overflow-auto grid grid-cols-1 sm:grid-cols-2 md:grid-cols-7 divide-y md:divide-y-0 md:divide-x divide-slate-200">
-            {weekDays.map((day) => {
-              const isDayToday = isSameDay(day, new Date());
-              const isWeekendDay = day.getDay() === 0 || day.getDay() === 6;
+      {(viewMode === 'week' || viewMode === 'month') && (() => {
+        const periodDays = viewMode === 'week' ? weekDays : monthDays;
+        const colMin = viewMode === 'week' ? 'min-w-[5.5rem]' : 'min-w-[2.75rem]';
+        const flatBays = workstationsByLab.flatMap(({ items }) => items);
 
-              const dayRes = reservations.filter((r) => {
-                if (selectedWsFilter !== 'all') {
-                  if (selectedWsFilter.startsWith('lab:')) {
-                    const ws = workstations.find((w) => w.id === r.workstationId);
-                    if (!ws || normalizeLab(ws.lab) !== selectedWsFilter.slice(4)) return false;
-                  } else if (r.workstationId !== selectedWsFilter) return false;
-                }
-                if (r.status === 'cancelled') return false;
+        const reservationsForDayWs = (day: Date, wsId: string) => {
+          const dStart = new Date(day);
+          dStart.setHours(0, 0, 0, 0);
+          const dEnd = new Date(day);
+          dEnd.setHours(23, 59, 59, 999);
+          return reservations.filter((r) => {
+            if (r.status === 'cancelled' || r.workstationId !== wsId) return false;
+            const rStart = new Date(r.startTime);
+            const rEnd = new Date(r.endTime);
+            return rStart <= dEnd && rEnd >= dStart;
+          });
+        };
 
-                const rStart = new Date(r.startTime);
-                const rEnd = new Date(r.endTime);
-
-                const dStart = new Date(day);
-                dStart.setHours(0, 0, 0, 0);
-                const dEnd = new Date(day);
-                dEnd.setHours(23, 59, 59, 999);
-
-                return rStart <= dEnd && rEnd >= dStart;
-              });
-
-              return (
-                <div
-                  key={day.toISOString()}
-                  className={`min-h-[220px] md:min-h-0 md:h-full p-2.5 sm:p-3 flex flex-col justify-between ${
-                    isDayToday ? 'bg-blue-50/20' : isWeekendDay ? 'bg-slate-50/40' : 'bg-white'
-                  }`}
-                >
-                  {/* Day Header */}
-                  <div className="pb-2 border-b border-slate-100 flex items-center justify-between">
-                    <div>
-                      <div className="text-[11px] uppercase font-semibold text-slate-500">
-                        {day.toLocaleDateString('pt-BR', { weekday: 'short' })}
-                      </div>
-                      <div
-                        className={`text-base font-bold font-mono ${
-                          isDayToday ? 'text-blue-700' : 'text-slate-900'
-                        }`}
-                      >
-                        {day.getDate()}{' '}
-                        <span className="text-xs font-normal text-slate-400">
-                          {day.toLocaleDateString('pt-BR', { month: 'short' })}
-                        </span>
-                      </div>
-                    </div>
-
-                    {isDayToday && (
-                      <span className="text-[10px] font-mono uppercase bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded font-bold">
-                        Hoje
-                      </span>
-                    )}
+        return (
+          <div className="flex-1 min-h-0 bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col">
+            <div className="flex-1 min-h-0 overflow-auto">
+              <div
+                className="min-h-full flex flex-col"
+                style={{
+                  minWidth:
+                    viewMode === 'week'
+                      ? undefined
+                      : `calc(6.5rem + ${periodDays.length} * 2.75rem)`,
+                }}
+              >
+                {/* Header: Baia + day columns */}
+                <div className="shrink-0 flex border-b border-slate-200 bg-slate-50 sticky top-0 z-20">
+                  <div className="w-[5.75rem] sm:w-[7.25rem] shrink-0 px-1.5 py-1.5 border-r border-slate-200 text-[10px] sm:text-xs font-semibold text-slate-600 text-center">
+                    Baia
                   </div>
-
-                  {/* Day reservations list */}
-                  <div className="flex-1 min-h-0 py-2 space-y-1.5 overflow-y-auto">
-                    {dayRes.length === 0 ? (
-                      <div className="h-full flex flex-col items-center justify-center text-center p-2">
-                        <span className="text-xs text-slate-400">Livre</span>
-                        <button
-                          onClick={() => onSlotClick(visibleWorkstations[0]?.id || '', day, 9, 12)}
-                          className="mt-1.5 text-xs font-medium text-blue-600 hover:text-blue-800 flex items-center gap-1"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Reservar</span>
-                        </button>
-                      </div>
-                    ) : (
-                      dayRes.map((r) => {
-                        const ws = workstations.find((w) => w.id === r.workstationId);
-                        const wsColor = ws ? getWorkstationColorInfo(ws.bayNumber) : null;
-                        const baseStyle = getBaseStyle(r);
-                        const pastDash = isCalendarDayPast(day) ? 'border-dashed' : '';
-
-                        return (
-                          <div
-                            key={r.id}
-                            onClick={() => onReservationClick(r)}
-                            className={`p-2 rounded-lg border cursor-pointer transition-colors text-left ${pastDash} ${baseStyle.bg} ${
-                              wsColor ? wsColor.borderLeft : ''
-                            }`}
-                          >
-                            <div className="flex items-center justify-between text-[11px] font-mono font-semibold gap-1">
-                              <span>
-                                {formatTime(r.startTime)} - {formatTime(r.endTime)}
-                              </span>
-                              {ws && wsColor && (
-                                <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] shadow-2xs ${wsColor.badge}`}>
-                                  <Monitor className={`w-3 h-3 ${wsColor.icon}`} />
-                                  <span>{formatBayLabel(ws.bayNumber)}</span>
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-xs font-bold mt-1 truncate flex items-center justify-between gap-1">
-                              <span className="flex items-center gap-1 truncate">
-                                {baseStyle.isLive && (
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping shrink-0"></span>
-                                )}
-                                <span className="truncate">{r.researcherName}</span>
-                              </span>
-                              {r.isNonFairUse && (
-                                <span title="Excede Fair-Use">
-                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500 fill-amber-100 shrink-0" />
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  {/* Quick Add Button */}
-                  <div className="pt-2 border-t border-slate-100">
-                    <button
-                      onClick={() => onSlotClick(visibleWorkstations[0]?.id || '', day, 9, 12)}
-                      className="w-full py-1 text-xs text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded flex items-center justify-center gap-1 transition-colors"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Agendar</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* --------------------------------------------------------------------- */}
-      {/* 3. MÊS VIEW: Monthly Calendar Grid */}
-      {/* --------------------------------------------------------------------- */}
-      {viewMode === 'month' && (
-        <div className="flex-1 min-h-0 bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col">
-          <div className="shrink-0 grid grid-cols-7 border-b border-slate-200 bg-slate-50 text-center py-1.5 text-xs font-semibold text-slate-600">
-            <div>Seg</div>
-            <div>Ter</div>
-            <div>Qua</div>
-            <div>Qui</div>
-            <div>Sex</div>
-            <div className="text-slate-500">Sáb</div>
-            <div className="text-slate-500">Dom</div>
-          </div>
-
-          <div className="flex-1 min-h-0 overflow-auto grid grid-cols-7 auto-rows-fr divide-x divide-y divide-slate-100">
-            {monthCells.map(({ date, isCurrentMonth }) => {
-              const isCellToday = isSameDay(date, new Date());
-
-              const cellRes = reservations.filter((r) => {
-                if (selectedWsFilter !== 'all') {
-                  if (selectedWsFilter.startsWith('lab:')) {
-                    const ws = workstations.find((w) => w.id === r.workstationId);
-                    if (!ws || normalizeLab(ws.lab) !== selectedWsFilter.slice(4)) return false;
-                  } else if (r.workstationId !== selectedWsFilter) return false;
-                }
-                if (r.status === 'cancelled') return false;
-
-                const rStart = new Date(r.startTime);
-                const rEnd = new Date(r.endTime);
-
-                const dStart = new Date(date);
-                dStart.setHours(0, 0, 0, 0);
-                const dEnd = new Date(date);
-                dEnd.setHours(23, 59, 59, 999);
-
-                return rStart <= dEnd && rEnd >= dStart;
-              });
-
-              return (
-                <div
-                  key={date.toISOString()}
-                  onClick={() => {
-                    setSelectedDate(date);
-                    setViewMode('day');
-                  }}
-                  className={`min-h-[72px] sm:min-h-[88px] lg:min-h-0 h-full p-1.5 sm:p-2 flex flex-col justify-between hover:bg-blue-50/20 cursor-pointer transition-colors ${
-                    !isCurrentMonth
-                      ? 'bg-slate-50/50 text-slate-300'
-                      : isCellToday
-                      ? 'bg-blue-50/30'
-                      : 'bg-white'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span
-                      className={`text-xs font-mono font-bold ${
-                        isCellToday
-                          ? 'w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center'
-                          : isCurrentMonth
-                          ? 'text-slate-800'
-                          : 'text-slate-400'
-                      }`}
-                    >
-                      {date.getDate()}
-                    </span>
-
-                    {cellRes.length > 0 && (
-                      <span className="text-[10px] font-mono text-slate-500 hidden sm:inline">
-                        {cellRes.length} {cellRes.length === 1 ? 'uso' : 'usos'}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Reservation markers */}
-                  <div className="space-y-1 my-1 overflow-hidden">
-                    {cellRes.slice(0, 2).map((r) => {
-                      const ws = workstations.find((w) => w.id === r.workstationId);
-                      const wsColor = ws ? getWorkstationColorInfo(ws.bayNumber) : null;
-                      const baseStyle = getBaseStyle(r);
-                      const pastDash = isCalendarDayPast(date) ? 'border-dashed' : '';
-
+                  <div className="flex-1 min-w-0 flex">
+                    {periodDays.map((day) => {
+                      const isDayToday = isSameDay(day, now);
+                      const isWeekendDay = day.getDay() === 0 || day.getDay() === 6;
                       return (
                         <div
-                          key={r.id}
-                          className={`text-[9px] sm:text-[10px] p-0.5 px-1 rounded truncate font-medium border flex items-center justify-between gap-1 ${pastDash} ${baseStyle.bg} ${
-                            wsColor ? wsColor.borderLeft : ''
+                          key={day.toISOString()}
+                          className={`flex-1 ${colMin} xl:min-w-0 text-center py-1 px-0.5 border-r border-slate-100 last:border-r-0 ${
+                            isDayToday
+                              ? 'bg-blue-50'
+                              : isWeekendDay
+                              ? 'bg-slate-50/80'
+                              : ''
                           }`}
                         >
-                          <span className="truncate flex items-center gap-1">
-                            {ws && (
-                              <Monitor className={`w-2.5 h-2.5 shrink-0 ${wsColor?.icon || 'text-slate-600'}`} />
-                            )}
-                            <span className="truncate">
-                              {formatBayLabel(ws?.bayNumber || '')}: {r.researcherName.split(' ')[0]}
-                            </span>
-                          </span>
-                          {r.isNonFairUse && (
-                            <AlertTriangle className="w-2.5 h-2.5 text-amber-500 fill-amber-100 shrink-0" />
-                          )}
+                          <div className="text-[9px] sm:text-[10px] uppercase font-semibold text-slate-500 leading-none">
+                            {day.toLocaleDateString('pt-BR', {
+                              weekday: viewMode === 'week' ? 'short' : 'narrow',
+                            })}
+                          </div>
+                          <div
+                            className={`text-xs sm:text-sm font-bold font-mono leading-tight ${
+                              isDayToday ? 'text-blue-700' : 'text-slate-900'
+                            }`}
+                          >
+                            {day.getDate()}
+                          </div>
                         </div>
                       );
                     })}
-                    {cellRes.length > 2 && (
-                      <div className="text-[9px] text-slate-400 font-mono">
-                        +{cellRes.length - 2} mais
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="text-[9px] text-blue-600 font-medium hidden sm:block opacity-0 hover:opacity-100 transition-opacity">
-                    Ver dia →
                   </div>
                 </div>
-              );
-            })}
+
+                {/* Rows: one per baia, height shared on desktop */}
+                <div className="flex-1 min-h-0 flex flex-col">
+                  {flatBays.length === 0 ? (
+                    <div className="flex-1 flex items-center justify-center text-xs text-slate-400 p-6">
+                      Nenhuma baia visível neste filtro.
+                    </div>
+                  ) : (
+                    workstationsByLab.map(({ lab, items }) => (
+                      <div key={lab} className="flex flex-col flex-1 min-h-0">
+                        <div className="shrink-0 h-7 px-2 flex items-center gap-2 border-b border-slate-200 bg-slate-50/90">
+                          <LabTag lab={lab} />
+                          <span className="text-[10px] font-semibold text-slate-600">
+                            {items.length} {items.length === 1 ? 'máquina' : 'máquinas'}
+                          </span>
+                        </div>
+                        {items.map((ws) => (
+                          <div
+                            key={ws.id}
+                            className={`${ROW_H} flex border-b border-slate-100 min-h-[88px]`}
+                          >
+                            <div className="w-[5.75rem] sm:w-[7.25rem] shrink-0 px-1 py-1 flex flex-col items-center justify-center gap-0.5 border-r border-slate-200 bg-white relative">
+                              <WorkstationThumbnail
+                                workstation={ws}
+                                size="sm"
+                                showBadge={false}
+                                onClick={() => onWorkstationInfo?.(ws)}
+                                title={`${ws.name} - ver info`}
+                              />
+                              <div className="font-mono text-[9px] sm:text-[10px] font-bold text-slate-500 leading-none">
+                                {formatBayLabel(ws.bayNumber)}
+                              </div>
+                              {(() => {
+                                const activeRes = getCurrentActiveReservation(
+                                  ws.id,
+                                  reservations
+                                );
+                                if (!activeRes) return null;
+                                return (
+                                  <div
+                                    className="absolute bottom-0.5 right-0.5 font-mono text-[7px] sm:text-[8px] font-bold text-slate-600 leading-none tabular-nums bg-white/90 px-0.5 rounded"
+                                    title={`Fim: ${formatDateShort(activeRes.endTime)}`}
+                                  >
+                                    {formatDateShort(activeRes.endTime)}
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                            <div className="flex-1 min-w-0 flex">
+                              {periodDays.map((day) => {
+                                const isDayToday = isSameDay(day, now);
+                                const isWeekendDay =
+                                  day.getDay() === 0 || day.getDay() === 6;
+                                const cellRes = reservationsForDayWs(day, ws.id);
+                                const pastDash = isCalendarDayPast(day)
+                                  ? 'border-dashed'
+                                  : '';
+                                return (
+                                  <div
+                                    key={`${ws.id}-${day.toISOString()}`}
+                                    onClick={() => {
+                                      if (cellRes.length === 0) {
+                                        onSlotClick(ws.id, day, 9, 12);
+                                      }
+                                    }}
+                                    className={`flex-1 ${colMin} xl:min-w-0 border-r border-slate-100 last:border-r-0 p-0.5 sm:p-1 overflow-hidden flex flex-col gap-0.5 cursor-pointer hover:bg-blue-50/40 transition-colors ${
+                                      isDayToday
+                                        ? 'bg-blue-50/25'
+                                        : isWeekendDay
+                                        ? 'bg-slate-50/40'
+                                        : 'bg-white'
+                                    }`}
+                                    title={
+                                      cellRes.length === 0
+                                        ? `Reservar ${formatBayLabel(ws.bayNumber)} em ${day.toLocaleDateString('pt-BR')}`
+                                        : undefined
+                                    }
+                                  >
+                                    {cellRes.length === 0 ? (
+                                      <div className="flex-1 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity">
+                                        <Plus className="w-3.5 h-3.5 text-blue-500" />
+                                      </div>
+                                    ) : (
+                                      cellRes.slice(0, viewMode === 'week' ? 4 : 3).map((r) => {
+                                        const baseStyle = getBaseStyle(r);
+                                        return (
+                                          <div
+                                            key={r.id}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              onReservationClick(r);
+                                            }}
+                                            className={`rounded border px-0.5 sm:px-1 py-0.5 text-left cursor-pointer overflow-hidden ${pastDash} ${baseStyle.bg} ${
+                                              r.isActiveNow && r.isSharedUse
+                                                ? 'ring-1 ring-rose-400'
+                                                : ''
+                                            }`}
+                                          >
+                                            <div className="flex items-center gap-0.5 min-w-0">
+                                              {baseStyle.isLive && (
+                                                <span className="w-1 h-1 rounded-full bg-emerald-500 animate-ping shrink-0" />
+                                              )}
+                                              {r.isSharedUse && (
+                                                <Share2 className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
+                                              )}
+                                              {r.isActiveNow && r.isSharedUse && (
+                                                <Radio className="w-2.5 h-2.5 text-rose-600 shrink-0" />
+                                              )}
+                                              <span className="text-[8px] sm:text-[9px] font-bold truncate">
+                                                {r.researcherName.split(' ').slice(-1)[0] ||
+                                                  r.researcherName}
+                                              </span>
+                                            </div>
+                                            {viewMode === 'week' && (
+                                              <div className="text-[7px] sm:text-[8px] font-mono opacity-80 truncate">
+                                                {formatTime(r.startTime)}–
+                                                {formatTime(r.endTime)}
+                                              </div>
+                                            )}
+                                            {r.isSharedUse &&
+                                              baseStyle.isLive &&
+                                              onToggleActiveNow &&
+                                              viewMode === 'week' && (
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    onToggleActiveNow(
+                                                      r.id,
+                                                      !r.isActiveNow
+                                                    );
+                                                  }}
+                                                  className={`mt-0.5 w-full text-[7px] font-bold rounded px-0.5 py-px border ${
+                                                    r.isActiveNow
+                                                      ? 'bg-rose-600 text-white border-rose-700'
+                                                      : 'bg-white/90 text-slate-700 border-slate-300'
+                                                  }`}
+                                                >
+                                                  {r.isActiveNow ? 'Ativo ✓' : 'Ativo?'}
+                                                </button>
+                                              )}
+                                          </div>
+                                        );
+                                      })
+                                    )}
+                                    {cellRes.length > (viewMode === 'week' ? 4 : 3) && (
+                                      <div className="text-[7px] text-slate-400 font-mono text-center">
+                                        +{cellRes.length - (viewMode === 'week' ? 4 : 3)}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

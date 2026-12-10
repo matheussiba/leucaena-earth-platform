@@ -67,6 +67,8 @@ interface ReservationModalProps {
   initialHour?: number;
   initialEndHour?: number;
   initialType?: 'instant_checkin' | 'scheduled';
+  /** Hide baia picker when the slot was chosen on the cronograma */
+  lockWorkstation?: boolean;
   /** When set, modal edits this reservation instead of creating a new one */
   editingReservation?: Reservation | null;
   onAddMember: (member: LabMember) => void;
@@ -107,6 +109,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
   initialHour,
   initialEndHour,
   initialType = 'scheduled',
+  lockWorkstation = false,
   editingReservation = null,
   onAddMember,
   onSubmit,
@@ -116,6 +119,8 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
   const [selectedWsId, setSelectedWsId] = useState<string>(
     initialWorkstationId || workstations[0]?.id || ''
   );
+  const hideBaiaPicker = lockWorkstation || isEditing;
+  const selectedWs = workstations.find((w) => w.id === selectedWsId);
 
   // Sorted members
   const sortedMembers = useMemo(() => {
@@ -138,9 +143,6 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
 
   // Instant Checkin presets
   const [instantDurationMinutes, setInstantDurationMinutes] = useState<number>(120);
-
-  type PeriodPreset = 'morning' | 'afternoon' | 'evening' | 'night' | 'saturday' | 'sunday';
-  const [activePeriodPreset, setActivePeriodPreset] = useState<PeriodPreset | null>(null);
 
   // Scheduled date/time states
   const [startDateStr, setStartDateStr] = useState<string>(() => {
@@ -182,7 +184,6 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
-    setActivePeriodPreset(null);
     setRepeatMode('none');
     setCustomInterval(1);
     setCustomUnit('weeks');
@@ -280,60 +281,6 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
       setRepeatUntilDateStr(until.toISOString().split('T')[0]);
     }
   }, [repeatMode, startDateStr]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Quick period shortcuts for scheduled
-  const applyPeriodPreset = (preset: PeriodPreset) => {
-    const today = new Date(startDateStr);
-    setActivePeriodPreset(preset);
-    if (preset === 'morning') {
-      setStartTimeStr('08:00');
-      setEndTimeStr('12:00');
-      setEndDateStr(startDateStr);
-    } else if (preset === 'afternoon') {
-      setStartTimeStr('13:00');
-      setEndTimeStr('18:00');
-      setEndDateStr(startDateStr);
-    } else if (preset === 'evening') {
-      setStartTimeStr('18:00');
-      setEndTimeStr('23:00');
-      setEndDateStr(startDateStr);
-    } else if (preset === 'night') {
-      setStartTimeStr('23:00');
-      const nextDay = new Date(today);
-      nextDay.setDate(nextDay.getDate() + 1);
-      setEndDateStr(nextDay.toISOString().split('T')[0]);
-      setEndTimeStr('08:00');
-    } else if (preset === 'saturday') {
-      const sat = new Date();
-      const day = sat.getDay();
-      const diff = sat.getDate() + (6 - day + (day === 6 ? 0 : 7)) % 7;
-      sat.setDate(diff);
-      const satStr = sat.toISOString().split('T')[0];
-      setStartDateStr(satStr);
-      setEndDateStr(satStr);
-      setStartTimeStr('08:00');
-      setEndTimeStr('22:00');
-    } else if (preset === 'sunday') {
-      const sun = new Date();
-      const day = sun.getDay();
-      const diff = sun.getDate() + (7 - day) % 7;
-      sun.setDate(diff);
-      const sunStr = sun.toISOString().split('T')[0];
-      setStartDateStr(sunStr);
-      setEndDateStr(sunStr);
-      setStartTimeStr('08:00');
-      setEndTimeStr('22:00');
-    }
-  };
-
-  const clearPeriodPreset = () => setActivePeriodPreset(null);
-
-  const periodBtnClass = (preset: PeriodPreset) =>
-    `px-2 py-1.5 text-[11px] font-medium rounded border transition-colors active:scale-[0.98] ${
-      activePeriodPreset === preset
-        ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
-        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-    }`;
 
   // Compute final start and end ISO strings (edit mode always uses the date/time fields)
   const computedStartIso = useMemo(() => {
@@ -734,43 +681,64 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="px-4 sm:px-5 py-3.5 space-y-3.5 text-xs overflow-y-auto flex-1">
-          {/* Workstation Selector */}
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-              Escolha a Baia
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {workstations.map((ws) => (
-                <div
-                  key={ws.id}
-                  onClick={() => setSelectedWsId(ws.id)}
-                  className={`p-2.5 rounded-lg border cursor-pointer flex items-center gap-2.5 transition-all ${
-                    selectedWsId === ws.id
-                      ? 'border-blue-600 bg-blue-50/50 ring-1 ring-blue-500/30'
-                      : 'border-slate-200 hover:border-slate-300 bg-white'
-                  }`}
-                >
-                  <WorkstationThumbnail workstation={ws} size="sm" />
-                  <div className="min-w-0">
-                    <div className="font-bold text-slate-900 text-xs truncate flex items-center gap-1">
-                      <span
-                        className={`inline-flex px-1 py-0.5 rounded border text-[9px] font-extrabold uppercase shrink-0 ${labTagClass(ws.lab)}`}
-                      >
-                        {ws.lab || 'CMQ'}
-                      </span>
-                      <span>{formatBayLabel(ws.bayNumber)}</span>
-                    </div>
-                    <div className="text-[10px] text-slate-500 truncate">{ws.name}</div>
-                    {ws.ip ? (
-                      <div className="text-[10px] font-mono text-slate-600 truncate" title="IP da máquina">
-                        IP {ws.ip}
+          {/* Workstation Selector — hidden when baia already chosen on cronograma */}
+          {!hideBaiaPicker && (
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                Escolha a Baia
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {workstations.map((ws) => (
+                  <div
+                    key={ws.id}
+                    onClick={() => setSelectedWsId(ws.id)}
+                    className={`p-2.5 rounded-lg border cursor-pointer flex items-center gap-2.5 transition-all ${
+                      selectedWsId === ws.id
+                        ? 'border-blue-600 bg-blue-50/50 ring-1 ring-blue-500/30'
+                        : 'border-slate-200 hover:border-slate-300 bg-white'
+                    }`}
+                  >
+                    <WorkstationThumbnail workstation={ws} size="sm" />
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 text-xs truncate flex items-center gap-1">
+                        <span
+                          className={`inline-flex px-1 py-0.5 rounded border text-[9px] font-extrabold uppercase shrink-0 ${labTagClass(ws.lab)}`}
+                        >
+                          {ws.lab || 'CMQ'}
+                        </span>
+                        <span>{formatBayLabel(ws.bayNumber)}</span>
                       </div>
-                    ) : null}
+                      <div className="text-[10px] text-slate-500 truncate">{ws.name}</div>
+                      {ws.ip ? (
+                        <div className="text-[10px] font-mono text-slate-600 truncate" title="IP da máquina">
+                          IP {ws.ip}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
+          )}
+          {hideBaiaPicker && selectedWs && (
+            <div className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+              <WorkstationThumbnail workstation={selectedWs} size="sm" />
+              <div className="min-w-0">
+                <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Baia selecionada
+                </div>
+                <div className="font-bold text-slate-900 text-xs truncate flex items-center gap-1">
+                  <span
+                    className={`inline-flex px-1 py-0.5 rounded border text-[9px] font-extrabold uppercase shrink-0 ${labTagClass(selectedWs.lab)}`}
+                  >
+                    {selectedWs.lab || 'CMQ'}
+                  </span>
+                  <span>{formatBayLabel(selectedWs.bayNumber)}</span>
+                  <span className="text-slate-500 font-medium truncate">· {selectedWs.name}</span>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Researcher Picker from list OR Add New */}
           <div>
@@ -897,64 +865,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
             </div>
           ) : (
             <div className="bg-slate-50 p-3 rounded-lg border border-slate-200 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-slate-700 uppercase tracking-wider">
-                  Atalhos de Turno
-                </span>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => applyPeriodPreset('morning')}
-                  className={periodBtnClass('morning')}
-                  aria-pressed={activePeriodPreset === 'morning'}
-                >
-                  Manhã (08h-12h)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPeriodPreset('afternoon')}
-                  className={periodBtnClass('afternoon')}
-                  aria-pressed={activePeriodPreset === 'afternoon'}
-                >
-                  Tarde (13h-18h)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPeriodPreset('evening')}
-                  className={periodBtnClass('evening')}
-                  aria-pressed={activePeriodPreset === 'evening'}
-                >
-                  Noite (18h-23h)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPeriodPreset('night')}
-                  className={periodBtnClass('night')}
-                  aria-pressed={activePeriodPreset === 'night'}
-                >
-                  Madrugada
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPeriodPreset('saturday')}
-                  className={periodBtnClass('saturday')}
-                  aria-pressed={activePeriodPreset === 'saturday'}
-                >
-                  Sábado
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPeriodPreset('sunday')}
-                  className={periodBtnClass('sunday')}
-                  aria-pressed={activePeriodPreset === 'sunday'}
-                >
-                  Domingo
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-200/60">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div>
                   <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
                     Data Início
@@ -962,7 +873,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                   <input
                     type="date"
                     value={startDateStr}
-                    onChange={(e) => { clearPeriodPreset(); setStartDateStr(e.target.value); }}
+                    onChange={(e) => setStartDateStr(e.target.value)}
                     className="w-full text-xs p-1.5 border border-slate-300 rounded bg-white font-mono"
                     required
                   />
@@ -974,7 +885,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                   <input
                     type="time"
                     value={startTimeStr}
-                    onChange={(e) => { clearPeriodPreset(); setStartTimeStr(e.target.value); }}
+                    onChange={(e) => setStartTimeStr(e.target.value)}
                     className="w-full text-xs p-1.5 border border-slate-300 rounded bg-white font-mono"
                     required
                   />
@@ -986,7 +897,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                   <input
                     type="date"
                     value={endDateStr}
-                    onChange={(e) => { clearPeriodPreset(); setEndDateStr(e.target.value); }}
+                    onChange={(e) => setEndDateStr(e.target.value)}
                     className="w-full text-xs p-1.5 border border-slate-300 rounded bg-white font-mono"
                     required
                   />
@@ -998,7 +909,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                   <input
                     type="time"
                     value={endTimeStr}
-                    onChange={(e) => { clearPeriodPreset(); setEndTimeStr(e.target.value); }}
+                    onChange={(e) => setEndTimeStr(e.target.value)}
                     className="w-full text-xs p-1.5 border border-slate-300 rounded bg-white font-mono"
                     required
                   />

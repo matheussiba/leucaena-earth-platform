@@ -730,6 +730,7 @@ function handleCmqStateGet(_req, res) {
       deletionLog: cmqReadKey('deletionLog', []),
       activityLog: cmqReadKey('activityLog', []),
       labs: cmqReadKey('labs', ['CMQ']),
+      disabledLabs: cmqReadKey('disabledLabs', []),
       rules: cmqReadKey('rules', null),
       storageLatest: cmqReadKey('storageLatest', {}),
     });
@@ -747,6 +748,7 @@ function handleCmqStatePut(req, res) {
     if (Array.isArray(body.deletionLog)) cmqWriteKey('deletionLog', body.deletionLog);
     if (Array.isArray(body.activityLog)) cmqWriteKey('activityLog', body.activityLog);
     if (Array.isArray(body.labs)) cmqWriteKey('labs', body.labs);
+    if (Array.isArray(body.disabledLabs)) cmqWriteKey('disabledLabs', body.disabledLabs);
     if (body.rules && typeof body.rules === 'object') cmqWriteKey('rules', body.rules);
     res.json({ ok: true });
   } catch (e) {

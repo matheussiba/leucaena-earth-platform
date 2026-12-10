@@ -7,7 +7,9 @@ export const DEFAULT_LAB = 'CMQ';
 export const CEPE_GEO_LAB = 'CePE-Geo';
 /** Fallback when a lab is deleted or a machine has no lab; only shown if it has machines. */
 export const UNALLOCATED_LAB = 'Não alocado';
-export const DEFAULT_LABS: LabId[] = [DEFAULT_LAB, CEPE_GEO_LAB];
+/** CePE-Geo pausado por enquanto — reative em DEFAULT_LABS quando for usar de novo. */
+// export const DEFAULT_LABS: LabId[] = [DEFAULT_LAB, CEPE_GEO_LAB];
+export const DEFAULT_LABS: LabId[] = [DEFAULT_LAB];
 
 export function normalizeLab(lab?: string | null): LabId {
   const t = (lab || '').trim();
@@ -199,6 +201,11 @@ export interface Reservation {
   isSharedUse?: boolean;
   /** ISO instant when the shared (50% height) portion begins. */
   sharedFrom?: string;
+  /**
+   * Presence on shared-use bookings: person is physically at the screen now
+   * (so the other shared user should not kick / take over).
+   */
+  isActiveNow?: boolean;
 }
 
 /** Snapshot kept after hard-delete so the occupancy log still has history. */

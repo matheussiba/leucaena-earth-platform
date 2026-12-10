@@ -110,6 +110,8 @@ export type CmqState = {
   rules: FairUseRules;
   /** Registered labs; "Não alocado" is virtual and only shown when it has machines */
   labs: LabId[];
+  /** Labs turned off in Laboratórios — hidden from the cronograma */
+  disabledLabs: LabId[];
   /** Latest disk report per workstation id (from /ws|cmq/api/storage agents) */
   storageLatest: StorageLatestMap;
 };
@@ -131,6 +133,23 @@ function normalizeReservation(r: Reservation): Reservation {
   };
 }
 
+function normalizeDisabledLabs(raw: unknown, labs: LabId[]): LabId[] {
+  if (!Array.isArray(raw)) return [];
+  const byLower = new Map(labs.map((l) => [l.toLowerCase(), l]));
+  const out: LabId[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const n = String(item || '').trim();
+    if (!n || n === UNALLOCATED_LAB) continue;
+    const key = n.toLowerCase();
+    const canon = byLower.get(key);
+    if (!canon || seen.has(key)) continue;
+    seen.add(key);
+    out.push(canon);
+  }
+  return out;
+}
+
 export function defaultState(): CmqState {
   return {
     workstations: withDefaultIps(INITIAL_WORKSTATIONS.map((w) => ({ ...w }))),
@@ -140,6 +159,7 @@ export function defaultState(): CmqState {
     activityLog: [],
     rules: { ...DEFAULT_RULES },
     labs: [...DEFAULT_LABS],
+    disabledLabs: [],
     storageLatest: {},
   };
 }
@@ -175,12 +195,14 @@ export async function loadState(): Promise<CmqState> {
     }
     return merged;
   })();
+  const labs = normalizeRegisteredLabs(data.labs, workstations);
   return {
     workstations,
     members: Array.isArray(data.members) && data.members.length
       ? mergeSeedMembers(data.members)
       : base.members,
-    labs: normalizeRegisteredLabs(data.labs, workstations),
+    labs,
+    disabledLabs: normalizeDisabledLabs(data.disabledLabs, labs),
     rules,
     reservations: (() => {
       const list = remapReservations(
@@ -284,7 +306,7 @@ export function formatStorageUsedLabel(report?: {
     .join(' · ');
 }
 
-export async function saveState(state: CmqState): Promise<void> {
+export async function saveState(state: Omit<CmqState, 'storageLatest'>): Promise<void> {
   const r = await fetch(stateApiUrl(), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
