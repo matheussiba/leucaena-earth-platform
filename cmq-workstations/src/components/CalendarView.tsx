@@ -98,6 +98,8 @@ interface CalendarViewProps {
   /** Latest disk reports from lab PC agents (keyed by workstation id) */
   storageLatest?: StorageLatestMap;
   onSlotClick: (workstationId: string, date: Date, startHour: number, endHour?: number) => void;
+  /** Week/month: drag across day columns to book a date range on one baia */
+  onDaysSelect?: (workstationId: string, startDay: Date, endDay: Date) => void;
   onReservationClick: (reservation: Reservation) => void;
   onQuickCheckIn?: (workstationId: string) => void;
   /** Click bay photo -> read-only machine info */
@@ -112,6 +114,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   labs: labsProp,
   storageLatest = {},
   onSlotClick,
+  onDaysSelect,
   onReservationClick,
   onWorkstationInfo,
   onToggleActiveNow,
@@ -136,6 +139,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     wsId: string;
     startHour: number;
     currentHour: number;
+  } | null>(null);
+
+  // Drag-to-select days (week/month): timestamps of the day starts
+  const [periodDrag, setPeriodDrag] = useState<{
+    wsId: string;
+    startDay: number;
+    currentDay: number;
   } | null>(null);
 
   const isLabExpanded = useCallback(
@@ -182,6 +192,37 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     window.addEventListener('mouseup', handleGlobalMouseUp);
     return () => window.removeEventListener('mouseup', handleGlobalMouseUp);
   }, [dragState, onSlotClick, selectedDate]);
+
+  // Same idea for week/month: release anywhere to confirm the selected day range
+  useEffect(() => {
+    if (!periodDrag) return;
+    const handleUp = () => {
+      const minMs = Math.min(periodDrag.startDay, periodDrag.currentDay);
+      const maxMs = Math.max(periodDrag.startDay, periodDrag.currentDay);
+      const startDay = new Date(minMs);
+      const endDay = new Date(maxMs);
+      setPeriodDrag(null);
+      if (onDaysSelect) {
+        onDaysSelect(periodDrag.wsId, startDay, endDay);
+      } else if (minMs === maxMs) {
+        onSlotClick(periodDrag.wsId, startDay, 9, 12);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPeriodDrag(null);
+    };
+    window.addEventListener('mouseup', handleUp);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('mouseup', handleUp);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [periodDrag, onDaysSelect, onSlotClick]);
+
+  // Drop any half-done selection when switching views
+  useEffect(() => {
+    setPeriodDrag(null);
+  }, [viewMode]);
 
   const isToday = isSameDay(selectedDate, new Date());
   const now = new Date();
@@ -1071,18 +1112,36 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                     return (
                                       <div
                                         key={`${ws.id}-bg-${day.toISOString()}`}
-                                        onClick={() => {
-                                          const noon = 12;
-                                          onSlotClick(ws.id, day, noon - 3, noon);
+                                        onMouseDown={(e) => {
+                                          if (e.button !== 0) return;
+                                          e.preventDefault();
+                                          const dayStart = new Date(day);
+                                          dayStart.setHours(0, 0, 0, 0);
+                                          setPeriodDrag({
+                                            wsId: ws.id,
+                                            startDay: dayStart.getTime(),
+                                            currentDay: dayStart.getTime(),
+                                          });
                                         }}
-                                        className={`flex-1 ${colMin} xl:min-w-0 border-r border-slate-100 last:border-r-0 cursor-pointer hover:bg-blue-50/35 transition-colors ${
+                                        onMouseEnter={() => {
+                                          if (periodDrag && periodDrag.wsId === ws.id) {
+                                            const dayStart = new Date(day);
+                                            dayStart.setHours(0, 0, 0, 0);
+                                            setPeriodDrag((prev) =>
+                                              prev
+                                                ? { ...prev, currentDay: dayStart.getTime() }
+                                                : null
+                                            );
+                                          }
+                                        }}
+                                        className={`flex-1 ${colMin} xl:min-w-0 border-r border-slate-100 last:border-r-0 cursor-crosshair hover:bg-blue-50/35 transition-colors ${
                                           isDayToday
                                             ? 'bg-blue-50/25'
                                             : isWeekendDay
                                             ? 'bg-slate-50/40'
                                             : 'bg-white'
                                         }`}
-                                        title={`Reservar ${formatBayLabel(ws.bayNumber)} em ${day.toLocaleDateString('pt-BR')}`}
+                                        title={`Clique ou arraste para reservar ${formatBayLabel(ws.bayNumber)} a partir de ${day.toLocaleDateString('pt-BR')}`}
                                       >
                                         {viewMode === 'week' && (
                                           <div className="h-full w-full flex opacity-25 pointer-events-none">
@@ -1099,6 +1158,50 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                     );
                                   })}
                                 </div>
+
+                                {/* Day-range selection preview (drag) */}
+                                {periodDrag && periodDrag.wsId === ws.id && (() => {
+                                  const minMs = Math.min(periodDrag.startDay, periodDrag.currentDay);
+                                  const maxMs = Math.max(periodDrag.startDay, periodDrag.currentDay);
+                                  const startIdx = periodDays.findIndex(
+                                    (d) => {
+                                      const x = new Date(d);
+                                      x.setHours(0, 0, 0, 0);
+                                      return x.getTime() === minMs;
+                                    }
+                                  );
+                                  const endIdx = periodDays.findIndex(
+                                    (d) => {
+                                      const x = new Date(d);
+                                      x.setHours(0, 0, 0, 0);
+                                      return x.getTime() === maxMs;
+                                    }
+                                  );
+                                  if (startIdx < 0 || endIdx < 0) return null;
+                                  const count = endIdx - startIdx + 1;
+                                  const leftPct = (startIdx / periodDays.length) * 100;
+                                  const widthPct = (count / periodDays.length) * 100;
+                                  const first = periodDays[startIdx];
+                                  const last = periodDays[endIdx];
+                                  return (
+                                    <div
+                                      style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                                      className="absolute top-1 bottom-1 rounded-lg bg-blue-500/25 border-2 border-blue-600 z-30 pointer-events-none flex items-center justify-between gap-1 px-1.5 text-[10px] font-bold text-blue-950 shadow-md backdrop-blur-xs overflow-hidden"
+                                    >
+                                      <span className="font-mono bg-white/95 px-1 py-0.5 rounded shadow-2xs shrink-0">
+                                        {formatDateShort(first.toISOString())}
+                                      </span>
+                                      <span className="bg-blue-600 text-white px-1.5 py-0.5 rounded text-[9px] font-mono shadow-2xs shrink-0">
+                                        {count} {count === 1 ? 'dia' : 'dias'}
+                                      </span>
+                                      {count > 1 && (
+                                        <span className="font-mono bg-white/95 px-1 py-0.5 rounded shadow-2xs shrink-0">
+                                          {formatDateShort(last.toISOString())}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
 
                                 {/* Now line (hoje) — same idea as day view */}
                                 {(() => {
@@ -1125,6 +1228,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
                                 {/* Continuous reservation bars (time-proportional across days) */}
                                 <div className="absolute inset-x-0 top-1 bottom-1 pointer-events-none z-10">
+                                  {/* while dragging, bars let the pointer through to the day cells */}
                                   {placed.map(({ res, lane }) => {
                                     const rStart = Math.max(
                                       new Date(res.startTime).getTime(),
@@ -1180,7 +1284,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                           top: `${topPct + 1}%`,
                                           height: `${heightPct}%`,
                                         }}
-                                        className={`absolute pointer-events-auto rounded-md border cursor-pointer overflow-hidden shadow-2xs px-1.5 py-1 flex flex-col justify-between ${pastDash} ${baseStyle.bg} ${
+                                        className={`absolute ${
+                                          periodDrag ? 'pointer-events-none' : 'pointer-events-auto'
+                                        } rounded-md border cursor-pointer overflow-hidden shadow-2xs px-1.5 py-1 flex flex-col justify-between ${pastDash} ${baseStyle.bg} ${
                                           res.isActiveNow && res.isSharedUse
                                             ? 'ring-1 ring-rose-400'
                                             : ''

@@ -1,0 +1,15 @@
+# Workstations (/ws) on Netlify. State lives in Blobs via netlify/functions/ws-api.ts.
+# The Leucaena Express app is unchanged and still uses SQLite when served from server.js.
+[build]
+  command = "npm run build:netlify"
+  publish = "netlify-publish"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# Site root opens the app. Asset URLs stay under /ws/ (vite base).
+[[redirects]]
+  from = "/"
+  to = "/ws/"
+  status = 302
+  force = true

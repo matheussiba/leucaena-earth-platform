@@ -64,6 +64,8 @@ interface ReservationModalProps {
   rules: FairUseRules;
   initialWorkstationId?: string;
   initialDate?: Date;
+  /** Last day when a day range was picked on week/month */
+  initialEndDate?: Date;
   initialHour?: number;
   initialEndHour?: number;
   initialType?: 'instant_checkin' | 'scheduled';
@@ -106,6 +108,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
   rules,
   initialWorkstationId,
   initialDate,
+  initialEndDate,
   initialHour,
   initialEndHour,
   initialType = 'scheduled',
@@ -228,6 +231,9 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
       setEndDateStr(dStr);
       setSharedFromDateStr(dStr);
     }
+    if (initialEndDate) {
+      setEndDateStr(toLocalDateInput(initialEndDate));
+    }
     if (initialHour !== undefined) {
       const startH = Math.min(23, Math.max(0, initialHour));
       const endH =
@@ -263,6 +269,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
     initialWorkstationId,
     initialType,
     initialDate,
+    initialEndDate,
     initialHour,
     initialEndHour,
     members,

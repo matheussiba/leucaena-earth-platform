@@ -63,6 +63,7 @@ export default function App() {
   const [modalDate, setModalDate] = useState<Date | undefined>(undefined);
   const [modalHour, setModalHour] = useState<number | undefined>(undefined);
   const [modalEndHour, setModalEndHour] = useState<number | undefined>(undefined);
+  const [modalEndDate, setModalEndDate] = useState<Date | undefined>(undefined);
   const [lockWorkstationPicker, setLockWorkstationPicker] = useState(false);
   const [editingReservation, setEditingReservation] = useState<Reservation | null>(null);
 
@@ -260,6 +261,7 @@ export default function App() {
     setLockWorkstationPicker(Boolean(wsId));
     setReservationModalType('scheduled');
     setModalDate(new Date());
+    setModalEndDate(undefined);
     setModalHour(new Date().getHours() + 1);
     setModalEndHour(new Date().getHours() + 4);
     setIsReservationModalOpen(true);
@@ -271,6 +273,7 @@ export default function App() {
     setLockWorkstationPicker(Boolean(wsId));
     setReservationModalType('instant_checkin');
     setModalDate(new Date());
+    setModalEndDate(undefined);
     setIsReservationModalOpen(true);
   };
 
@@ -280,8 +283,32 @@ export default function App() {
     setLockWorkstationPicker(true);
     setReservationModalType('scheduled');
     setModalDate(date);
+    setModalEndDate(undefined);
     setModalHour(startHour);
     setModalEndHour(endHour);
+    setIsReservationModalOpen(true);
+  };
+
+  /** Week/month: days picked by dragging on one baia. One day keeps 09h–12h; a range takes whole days. */
+  const handleDaysSelect = (wsId: string, startDay: Date, endDay: Date) => {
+    const sameDay =
+      startDay.getFullYear() === endDay.getFullYear() &&
+      startDay.getMonth() === endDay.getMonth() &&
+      startDay.getDate() === endDay.getDate();
+    setEditingReservation(null);
+    setModalWorkstationId(wsId);
+    setLockWorkstationPicker(true);
+    setReservationModalType('scheduled');
+    setModalDate(startDay);
+    if (sameDay) {
+      setModalEndDate(undefined);
+      setModalHour(9);
+      setModalEndHour(12);
+    } else {
+      setModalEndDate(endDay);
+      setModalHour(0);
+      setModalEndHour(24); // 23:59 no último dia
+    }
     setIsReservationModalOpen(true);
   };
 
@@ -291,6 +318,7 @@ export default function App() {
     setLockWorkstationPicker(true);
     setReservationModalType(res.type === 'instant_checkin' ? 'instant_checkin' : 'scheduled');
     setModalDate(new Date(res.startTime));
+    setModalEndDate(undefined);
     setModalHour(new Date(res.startTime).getHours());
     setModalEndHour(new Date(res.endTime).getHours());
     setIsDetailsModalOpen(false);
@@ -589,6 +617,7 @@ export default function App() {
             labs={scheduleLabs}
             storageLatest={storageLatest}
             onSlotClick={handleTimelineSlotClick}
+            onDaysSelect={handleDaysSelect}
             onReservationClick={handleReservationClick}
             onQuickCheckIn={handleOpenQuickCheckIn}
             onWorkstationInfo={(ws) => setInfoWorkstationId(ws.id)}
@@ -644,7 +673,7 @@ export default function App() {
         key={
           editingReservation
             ? `edit-${editingReservation.id}`
-            : `new-${reservationModalType}-${modalWorkstationId ?? 'x'}-${modalDate?.getTime() ?? 0}-${modalHour ?? ''}-${lockWorkstationPicker}`
+            : `new-${reservationModalType}-${modalWorkstationId ?? 'x'}-${modalDate?.getTime() ?? 0}-${modalEndDate?.getTime() ?? ''}-${modalHour ?? ''}-${lockWorkstationPicker}`
         }
         isOpen={isReservationModalOpen}
         onClose={() => {
@@ -659,6 +688,7 @@ export default function App() {
         rules={rules}
         initialWorkstationId={modalWorkstationId}
         initialDate={modalDate}
+        initialEndDate={modalEndDate}
         initialHour={modalHour}
         initialEndHour={modalEndHour}
         initialType={reservationModalType}

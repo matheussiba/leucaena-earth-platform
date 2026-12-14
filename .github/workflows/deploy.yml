@@ -1,0 +1,45 @@
+name: Deploy to Oracle Cloud
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: production-oracle-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy leucaena.earth
+    runs-on: ubuntu-latest
+    env:
+      HAS_ORACLE_HOST: ${{ secrets.ORACLE_HOST != '' }}
+    steps:
+      - name: Skip if Oracle secrets are not configured yet
+        if: env.HAS_ORACLE_HOST != 'true'
+        run: |
+          echo "ORACLE_HOST ainda nao foi configurado nos Secrets do GitHub."
+          echo "Pulando deploy automatico ate que a VM da Oracle esteja pronta."
+
+      - name: Deploy via SSH to Oracle VM
+        if: env.HAS_ORACLE_HOST == 'true'
+        uses: appleboy/ssh-action@v1.1.0
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ${{ secrets.ORACLE_USER || 'ubuntu' }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -euo pipefail
+            cd /opt/leucaena-earth-platform
+            git fetch origin main
+            git reset --hard origin/main
+            npm ci --omit=dev
+            if pm2 describe leucaena >/dev/null 2>&1; then
+              pm2 restart leucaena --update-env
+            else
+              pm2 start ecosystem.config.cjs
+            fi
+            pm2 save

@@ -9,10 +9,12 @@
     "dev": "node server.js",
     "test:als": "node scripts/test-als-registry.js",
     "build:inventario": "npm --prefix inventario-florestal run build",
-    "build:cmq": "npm --prefix cmq-workstations run build"
+    "build:cmq": "npm --prefix cmq-workstations run build",
+    "build:netlify": "npm --prefix cmq-workstations ci --include=dev && npm run build:cmq && node scripts/stage-ws-netlify.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1037.0",
+    "@netlify/blobs": "^11.1.12",
     "@sentry/node": "^10.50.0",
     "bcryptjs": "^3.0.3",
     "compression": "^1.8.1",
@@ -22,5 +24,9 @@
     "socket.io": "^4.7.0",
     "sql.js": "^1.11.0",
     "uuid": "^10.0.0"
+  },
+  "devDependencies": {
+    "@netlify/edge-functions": "^4.0.4",
+    "@netlify/functions": "^6.1.2"
   }
 }
