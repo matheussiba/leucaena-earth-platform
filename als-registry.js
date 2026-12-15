@@ -409,6 +409,8 @@ function reportResults(opts) {
   if (results.length > MAX_REPORT_BATCH) {
     return { error: `results max ${MAX_REPORT_BATCH}`, status: 400 };
   }
+  // force=true allows downgrading terminal OK (1) — opt-in only, for manual reprocess.
+  const forceAll = opts.force === true || opts.force === 1 || opts.force === '1' || opts.force === 'true';
 
   const c = trackCols(track);
   const nowStr = nowIso();
@@ -424,6 +426,8 @@ function reportResults(opts) {
         skipped.push({ tile_id: null, reason: 'missing_tile_id' });
         continue;
       }
+      const forceItem = forceAll
+        || item.force === true || item.force === 1 || item.force === '1' || item.force === 'true';
 
       let statusCode = Number(item.status_code ?? item.statusCode);
       if (!Number.isFinite(statusCode)) {
@@ -438,7 +442,7 @@ function reportResults(opts) {
         }
       }
 
-      // 0 = reset to pending (never downgrades terminal OK)
+      // 0 = reset to pending (never downgrades terminal OK unless force)
       // 1 = success (requires pasta_saida)
       // 2 = fail | 3 = claim refresh | 4 = skipped
       if (![STATUS.PENDING, STATUS.OK, STATUS.FAIL, STATUS.SKIPPED, STATUS.CLAIMED].includes(statusCode)) {
@@ -456,7 +460,7 @@ function reportResults(opts) {
         continue;
       }
       // Do not downgrade terminal success (protects sync host and finished tiles)
-      if (current === STATUS.OK && statusCode !== STATUS.OK) {
+      if (current === STATUS.OK && statusCode !== STATUS.OK && !forceItem) {
         skipped.push({ tile_id: tileId, reason: 'already_ok' });
         continue;
       }
@@ -815,6 +819,7 @@ function mountAlsRoutes(app, { rateLimitFn } = {}) {
     const out = reportResults({
       results: body.results,
       track: body.track,
+      force: body.force,
     });
     if (out.error) return res.status(out.status || 400).json({ error: out.error });
     return res.json(out);

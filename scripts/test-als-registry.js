@@ -123,11 +123,24 @@ async function main() {
   const rowB = queryOne('SELECT lidar_proc FROM als_tiles WHERE tile_id = ?', [tileB]);
   assert(rowB.lidar_proc === 0, 'B is pending after reset');
 
-  // Cannot reset terminal OK
+  // Cannot reset terminal OK without force
   const rResetOk = reportResults({
     results: [{ tile_id: tileA, status_code: 0 }],
   });
   assert(rResetOk.skipped[0] && rResetOk.skipped[0].reason === 'already_ok', 'cannot reset OK tile');
+
+  // force=true allows OK -> 0
+  const rForce = reportResults({
+    force: true,
+    results: [{ tile_id: tileA, status_code: 0, erro: 'manual_force_reset' }],
+  });
+  assert(rForce.updated[0] && rForce.updated[0].status_code === 0, 'force reset OK to pending');
+  const rowA = queryOne('SELECT lidar_proc FROM als_tiles WHERE tile_id = ?', [tileA]);
+  assert(rowA.lidar_proc === 0, 'A is pending after force reset');
+  // restore A as OK for later assertions that expect a done tile
+  reportResults({
+    results: [{ tile_id: tileA, status_code: 1, hostname: 'PC1', pasta_saida: '/tmp/a' }],
+  });
 
   // Re-fail B for allow_retry path below
   reportResults({
