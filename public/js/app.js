@@ -3345,15 +3345,17 @@ window.LeucenaApp = (function () {
 
   function selectCell(cellId, cellData) {
     const qcReviewCell = typeof LeucenaQC !== 'undefined' && LeucenaQC.getReviewCellId && LeucenaQC.getReviewCellId();
+    const main = document.getElementById('main-content');
 
     if (cellId === selectedCellId && !(username && selectedCellData && selectedCellData.locked_by === username)) {
       if (qcReviewCell) return;
-      clearCellSelection();
-      const main = document.getElementById('main-content');
-      main.classList.remove('sidebar-open');
-      updateToggleArrow(false);
-      updateLegendVisibility(false);
-      return;
+      if (main.classList.contains('sidebar-open')) {
+        clearCellSelection();
+        main.classList.remove('sidebar-open');
+        updateToggleArrow(false);
+        updateLegendVisibility(false);
+        return;
+      }
     }
 
     if (qcReviewCell != null && cellId != null && Number(qcReviewCell) !== Number(cellId)) {
@@ -3368,7 +3370,6 @@ window.LeucenaApp = (function () {
       LeucenaMap.setSelectedCell(cellId);
     }
 
-    const main = document.getElementById('main-content');
     if (!qcReviewCell && !main.classList.contains('sidebar-open') && !isEditing()) {
       main.classList.add('sidebar-open');
       updateToggleArrow(true);
@@ -3445,7 +3446,7 @@ window.LeucenaApp = (function () {
   function _refreshQcReviewCellButton(cellId) {
     const btn = document.getElementById('qc-review-cell-btn');
     if (!btn) return;
-    if (!isTeamOrAbove()) {
+    if (!isTeamOrAbove() || isEditing()) {
       btn.classList.add('hidden');
       btn.onclick = null;
       return;
@@ -3489,6 +3490,7 @@ window.LeucenaApp = (function () {
     if (typeof LeucenaMap !== 'undefined') {
       LeucenaMap.setEditingCell(null);
       LeucenaMap.setSelectedCell(null);
+      if (LeucenaMap.releasePanRestriction) LeucenaMap.releasePanRestriction();
     }
     document.getElementById('main-content').classList.remove('editing-cell');
     selectedCellId = null;
@@ -3735,21 +3737,25 @@ window.LeucenaApp = (function () {
       }
       const result = await res.json();
 
+      if (typeof LeucenaQC !== 'undefined' && LeucenaQC.getReviewCellId && LeucenaQC.getReviewCellId()) {
+        if (LeucenaQC.exit) LeucenaQC.exit();
+      }
+
       selectedCellData.locked_by = username;
       selectedCellData.grid_status = 'in_use';
       if (result.worked_by) selectedCellData.worked_by = result.worked_by;
       logEvent('cell_lock', cellId);
+
+      document.getElementById('main-content').classList.add('editing-cell');
+      document.getElementById('main-content').classList.remove('sidebar-open');
+      updateToggleArrow(false);
+      updateLegendVisibility(false);
 
       selectCell(cellId, selectedCellData);
       LeucenaMap.updateCellAppearance(cellId, selectedCellData);
       LeucenaMap.setEditingCell(cellId);
       LeucenaMap.zoomToCell(cellId);
       LeucenaCollab.notifyEditingCell(cellId);
-
-      document.getElementById('main-content').classList.add('editing-cell');
-      document.getElementById('main-content').classList.remove('sidebar-open');
-      updateToggleArrow(false);
-      updateLegendVisibility(false);
 
       document.getElementById('selected-cell-info').classList.add('hidden');
 
@@ -4025,6 +4031,9 @@ window.LeucenaApp = (function () {
       if (dm !== 'select') LeucenaDrawing.setMode('select');
     }
     insertionMode = active;
+    if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.syncClickable) {
+      LeucenaDrawing.syncClickable();
+    }
     document.getElementById('tool-insertion').checked = active;
     const addBtn = document.getElementById('tool-add-point');
     if (addBtn) addBtn.classList.toggle('active', active);
@@ -4044,6 +4053,9 @@ window.LeucenaApp = (function () {
       if (dm !== 'select') LeucenaDrawing.setMode('select');
     }
     deletionMode = active;
+    if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.syncClickable) {
+      LeucenaDrawing.syncClickable();
+    }
     document.getElementById('tool-deletion').checked = active;
     const delBtn = document.getElementById('tool-del-point');
     if (delBtn) delBtn.classList.toggle('active', active);
@@ -7209,6 +7221,21 @@ window.LeucenaApp = (function () {
     setTimeout(refreshInboxBadge, 2000);
   }
 
+  function onOwnCellLockExpired(cellId) {
+    if (selectedCellId == null || String(selectedCellId) !== String(cellId)) return;
+    if (insertionMode) setInsertionMode(false);
+    if (deletionMode) setDeletionMode(false);
+    if (selectedCellData) selectedCellData.locked_by = null;
+    document.getElementById('edit-mode-badge').classList.add('hidden');
+    if (typeof LeucenaDrawing !== 'undefined') {
+      LeucenaDrawing.setAreaLabelsVisible(false);
+    }
+    clearCellSelection();
+    if (typeof LeucenaMap !== 'undefined' && LeucenaMap.refreshPointVisibility) {
+      LeucenaMap.refreshPointVisibility();
+    }
+  }
+
   function escapeHtml(str) {
     const div = document.createElement('div');
     div.textContent = str;
@@ -7259,6 +7286,7 @@ window.LeucenaApp = (function () {
     onPolygonSaved,
     onPolygonDeleted,
     onCellStatusChanged,
+    onOwnCellLockExpired,
     refreshCellSidebarIfSelected,
     onInboxNew,
     refreshInboxBadge,

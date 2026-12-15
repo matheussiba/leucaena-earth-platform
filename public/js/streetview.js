@@ -164,14 +164,15 @@ window.LeucenaStreetView = (function () {
     if (typeof LeucenaQC !== 'undefined' && LeucenaQC.exitGeometryToolsIfAny) {
       LeucenaQC.exitGeometryToolsIfAny();
     }
-    _disableAllEditTools();
     active = true;
+    _disableAllEditTools();
     // body-level class drives the "compact tools" CSS (icon-only buttons,
     // hidden section titles) so the user has more screen real estate while
     // looking around in Street View.
     document.body.classList.add('sv-active');
-    if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.syncStreetViewToolbarActive) {
-      LeucenaDrawing.syncStreetViewToolbarActive();
+    if (typeof LeucenaDrawing !== 'undefined') {
+      if (LeucenaDrawing.syncStreetViewToolbarActive) LeucenaDrawing.syncStreetViewToolbarActive();
+      if (LeucenaDrawing.syncClickable) LeucenaDrawing.syncClickable();
     }
     LeucenaMap.showStreetViewCoverage(true);
     if (typeof LeucenaApp !== 'undefined' && LeucenaApp.logEvent) {
@@ -185,8 +186,9 @@ window.LeucenaStreetView = (function () {
   function _deactivate() {
     active = false;
     document.body.classList.remove('sv-active');
-    if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.syncStreetViewToolbarActive) {
-      LeucenaDrawing.syncStreetViewToolbarActive();
+    if (typeof LeucenaDrawing !== 'undefined') {
+      if (LeucenaDrawing.syncStreetViewToolbarActive) LeucenaDrawing.syncStreetViewToolbarActive();
+      if (LeucenaDrawing.syncClickable) LeucenaDrawing.syncClickable();
     }
     LeucenaMap.showStreetViewCoverage(false);
     if (typeof LeucenaApp !== 'undefined' && LeucenaApp.logEvent) {
@@ -352,8 +354,9 @@ window.LeucenaStreetView = (function () {
     document.getElementById('tool-streetview').classList.remove('active');
     const floatBtn = document.getElementById('tool-streetview-float');
     if (floatBtn) floatBtn.classList.remove('active');
-    if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.syncStreetViewToolbarActive) {
-      LeucenaDrawing.syncStreetViewToolbarActive();
+    if (typeof LeucenaDrawing !== 'undefined') {
+      if (LeucenaDrawing.syncStreetViewToolbarActive) LeucenaDrawing.syncStreetViewToolbarActive();
+      if (LeucenaDrawing.syncClickable) LeucenaDrawing.syncClickable();
     }
     LeucenaMap.showStreetViewCoverage(false);
     // Map regains its full height on mobile — re-trigger resize so tiles fill

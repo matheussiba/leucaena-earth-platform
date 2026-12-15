@@ -107,6 +107,10 @@ window.LeucenaQC = (function () {
 
   async function openPicker() {
     if (!_isAdmin()) return;
+    if (typeof LeucenaApp !== 'undefined' && LeucenaApp.isEditing && LeucenaApp.isEditing()) {
+      LeucenaApp.showToast(_t('toast.editingWarning', 'Finalize ou desbloqueie a célula atual antes de selecionar outra'), 'warning');
+      return;
+    }
     const modal = document.getElementById('qc-picker-modal');
     if (!modal) return;
     modal.classList.remove('hidden');
@@ -227,6 +231,10 @@ window.LeucenaQC = (function () {
   // ── Carousel ─────────────────────────────────────────────────────────────
 
   async function enterCell(cellId, statusFilter) {
+    if (typeof LeucenaApp !== 'undefined' && LeucenaApp.isEditing && LeucenaApp.isEditing()) {
+      LeucenaApp.showToast(_t('toast.editingWarning', 'Finalize ou desbloqueie a célula atual antes de selecionar outra'), 'warning');
+      return;
+    }
     statusFilter = statusFilter || 'unreviewed';
     let payload;
     try {
@@ -301,6 +309,7 @@ window.LeucenaQC = (function () {
     });
 
     document.body.classList.add('qc-review-active');
+    if (LeucenaDrawing.syncClickable) LeucenaDrawing.syncClickable();
     _applyCellOnly();
     _syncStreetViewAvailability();
     _showPanel();
@@ -356,7 +365,7 @@ window.LeucenaQC = (function () {
     if (LeucenaDrawing.setPolyEditableSingle) LeucenaDrawing.setPolyEditableSingle(cur.id, false);
   }
 
-  function _focusPolygon(poly) {
+  function _focusPolygon(poly, opts) {
     const entry = LeucenaDrawing.getPolyEntry && LeucenaDrawing.getPolyEntry(poly.id);
     if (!entry) {
       // Polygon may not be loaded into drawnPolygons yet (cell not visited
@@ -378,8 +387,10 @@ window.LeucenaQC = (function () {
     if (LeucenaDrawing.setQcFocus) LeucenaDrawing.setQcFocus(poly.id, true);
     if (LeucenaDrawing.setPolyEditableSingle) LeucenaDrawing.setPolyEditableSingle(poly.id, true);
 
-    // Zoom + pan to fit the polygon comfortably.
-    _fitPolygon(poly.geometry);
+    // Zoom + pan to fit the polygon comfortably (skipped on tool-exit refocus).
+    if (!(opts && opts.skipFit)) {
+      _fitPolygon(poly.geometry);
+    }
   }
 
   function _fitPolygon(geometry) {
@@ -783,6 +794,7 @@ window.LeucenaQC = (function () {
     state = null;
     _applyCellOnly();
     document.body.classList.remove('qc-review-active');
+    if (LeucenaDrawing.syncClickable) LeucenaDrawing.syncClickable();
     _hidePanel();
     if (typeof LeucenaStreetView !== 'undefined' && LeucenaStreetView.isActive
         && LeucenaStreetView.isActive() && LeucenaStreetView.close) {
@@ -878,7 +890,7 @@ window.LeucenaQC = (function () {
     if (!state || state.idx < 0 || state.idx >= state.polygons.length) return;
     const poly = state.polygons[state.idx];
     if (!poly) return;
-    _focusPolygon(poly);
+    _focusPolygon(poly, { skipFit: true });
     _updateQcPanelAreaDisplay(null);
   }
 

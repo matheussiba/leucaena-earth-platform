@@ -33,6 +33,20 @@ window.LeucenaDrawing = (function () {
     return { selectedCellId: sel, qcReviewCellId: qc };
   }
 
+  function _shouldPolygonsBeClickable() {
+    if (activeMode === 'draw' || manualDrawState || manualHoleState) return false;
+    if (typeof LeucenaStreetView !== 'undefined' && LeucenaStreetView.isActive && LeucenaStreetView.isActive()) return false;
+    if (typeof LeucenaApp !== 'undefined' && LeucenaApp.isPointModeActive && LeucenaApp.isPointModeActive()) return false;
+    if (typeof LeucenaQC !== 'undefined' && LeucenaQC.getReviewCellId && LeucenaQC.getReviewCellId()) return true;
+    const locked = typeof LeucenaApp !== 'undefined' && LeucenaApp.isEditing && LeucenaApp.isEditing();
+    if (!locked) return false;
+    return activeMode === 'edit' || activeMode === 'delete' || activeMode === 'hole';
+  }
+
+  function syncClickable() {
+    setClickable(_shouldPolygonsBeClickable());
+  }
+
   /**
    * Snapshot of how many polygons are currently clickable / non-clickable.
    * Used by hole_mode_ready / poly_click_in_hole_mode logs so we can spot
@@ -567,6 +581,7 @@ window.LeucenaDrawing = (function () {
     const poly = new google.maps.Polygon({
       paths: paths,
       ...style,
+      clickable: _shouldPolygonsBeClickable(),
       editable: editable,
       draggable: false,
       map: visible ? map : null,
@@ -1003,14 +1018,11 @@ window.LeucenaDrawing = (function () {
     clearHoleTarget();
     makeAllNonEditable();
 
-    // Safety net: a previous flow (e.g. completeManualDraw → auto-startDrawing
-    // → setClickable(false)) can leave polygons non-clickable. cleanupManualDraw
-    // only restores clickable when manualDrawState is non-null, so quick
-    // tool-switch sequences (draw→hole→select→hole) could keep the freshly
-    // saved polygon mute. We always re-enable polygon clicks for any mode that
-    // *needs* the user to click on a mask (hole/edit/delete/select), and only
-    // disable them inside startDrawing/startHoleDrawing where it matters.
-    if (mode !== 'draw') setClickable(true);
+    // Re-sync polygon clickability for the target mode: clickable only when a
+    // tool actively targets polygon masks (edit/delete/hole in a locked cell, or
+    // QC review), and non-clickable otherwise so clicks pass through to grid
+    // cells, point insertion/deletion, and map selection.
+    syncClickable();
 
     const map = typeof LeucenaMap !== 'undefined' ? LeucenaMap.getMap() : null;
     if (mode === 'draw') {
@@ -1102,8 +1114,14 @@ window.LeucenaDrawing = (function () {
 
   function clearHoleTarget() {
     if (holeTargetId && drawnPolygons[holeTargetId]) {
-      const crole = drawnPolygons[holeTargetId].data.created_by_role || 'contributor';
-      drawnPolygons[holeTargetId].gmapsPoly.setOptions(getPolyStyle(crole));
+      const entry = drawnPolygons[holeTargetId];
+      if (entry._qcFocused) {
+        entry.gmapsPoly.setOptions(POLY_STYLE_QC_FOCUS);
+      } else {
+        const crole = entry.data.created_by_role || 'contributor';
+        const qcStatus = entry.data.qc_status || 'unreviewed';
+        entry.gmapsPoly.setOptions(getPolyStyle(crole, qcStatus));
+      }
     }
     holeTargetId = null;
   }
@@ -1130,12 +1148,12 @@ window.LeucenaDrawing = (function () {
     if (map && s.contextMenuHandler) {
       map.getDiv().removeEventListener('contextmenu', s.contextMenuHandler);
     }
-    setClickable(true);
     if (map) {
       _clearCrosshair(map);
       map.setOptions({ disableDoubleClickZoom: false });
     }
     manualHoleState = null;
+    syncClickable();
   }
 
   function _forceCrosshair(map) {
@@ -1407,15 +1425,16 @@ window.LeucenaDrawing = (function () {
     LeucenaMap.setGridClickable(false);
     LeucenaDrawing.setClickable(false);
 
-    // Track mousedown position to detect micro-pans that swallow the click event
+    // Track primary-button mousedown position to detect micro-pans that swallow the click event
     let _drawMouseDownPos = null;
     let _drawMouseDownTime = 0;
     const _drawMouseDownHandler = function (evt) {
+      if (evt.button !== 0) return;
       _drawMouseDownPos = { x: evt.clientX, y: evt.clientY };
       _drawMouseDownTime = Date.now();
     };
     const _drawMouseUpHandler = function (evt) {
-      if (!_drawMouseDownPos || activeMode !== 'draw') return;
+      if (evt.button !== 0 || !_drawMouseDownPos || activeMode !== 'draw') return;
       const dx = evt.clientX - _drawMouseDownPos.x;
       const dy = evt.clientY - _drawMouseDownPos.y;
       const dt = Date.now() - _drawMouseDownTime;
@@ -1426,7 +1445,8 @@ window.LeucenaDrawing = (function () {
         // We use a short timeout: if click fires, it adds the vertex first and we skip.
         const countBefore = vertices.length;
         setTimeout(function () {
-          if (vertices.length === countBefore && _lastMouseLatLng && activeMode === 'draw') {
+          if (manualDrawState && manualDrawState.vertices === vertices
+              && vertices.length === countBefore && _lastMouseLatLng && activeMode === 'draw') {
             addVertex(_lastMouseLatLng);
             if (typeof LeucenaApp !== 'undefined' && LeucenaApp.logEvent) {
               LeucenaApp.logEvent('draw_vertex_click', LeucenaApp.getSelectedCellId(), null, { lat: _lastMouseLatLng.lat(), lng: _lastMouseLatLng.lng(), count: vertices.length, recovered: true });
@@ -1510,11 +1530,15 @@ window.LeucenaDrawing = (function () {
     });
 
     const dblClickListener = map.addListener('dblclick', (e) => {
-      if (activeMode !== 'draw') return;
+      if (activeMode !== 'draw' || !manualDrawState) return;
+      // The 2nd physical click of a dblclick already added a duplicate vertex,
+      // so popping it requires >= 4 vertices to leave at least 3 unique ones.
+      // Ignoring < 4 prevents two fast clicks from wiping an in-progress draw.
+      if (vertices.length < 4) return;
       if (typeof LeucenaApp !== 'undefined' && LeucenaApp.logEvent) {
         LeucenaApp.logEvent('draw_finish_dblclick', LeucenaApp.getSelectedCellId(), null, { vertices: vertices.length });
       }
-      if (vertices.length > 0) removeLastVertex();
+      removeLastVertex();
       completeManualDraw();
     });
 
@@ -1624,12 +1648,12 @@ window.LeucenaDrawing = (function () {
     }
 
     LeucenaMap.setGridClickable(true);
-    setClickable(true);
     hideDrawOverlay();
 
     if (map) _clearCrosshair(map);
 
     manualDrawState = null;
+    syncClickable();
   }
 
   function undoDrawVertex() {
@@ -1880,8 +1904,13 @@ window.LeucenaDrawing = (function () {
   function clearPendingDelete() {
     if (_pendingDeleteId && drawnPolygons[_pendingDeleteId]) {
       const entry = drawnPolygons[_pendingDeleteId];
-      const crole = entry.data.created_by_role || 'contributor';
-      entry.gmapsPoly.setOptions(getPolyStyle(crole));
+      if (entry._qcFocused) {
+        entry.gmapsPoly.setOptions(POLY_STYLE_QC_FOCUS);
+      } else {
+        const crole = entry.data.created_by_role || 'contributor';
+        const qcStatus = entry.data.qc_status || 'unreviewed';
+        entry.gmapsPoly.setOptions(getPolyStyle(crole, qcStatus));
+      }
     }
     _pendingDeleteId = null;
     updateToolBadge(activeMode);
@@ -2567,6 +2596,7 @@ window.LeucenaDrawing = (function () {
     setMode,
     syncStreetViewToolbarActive,
     setClickable,
+    syncClickable,
     getPolygonCount,
     getPolygonCountForCell,
     countPolygonsByQcStatus,

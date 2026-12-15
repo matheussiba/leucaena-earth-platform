@@ -187,6 +187,9 @@ window.LeucenaCollab = (function () {
         if (who === username) {
           const minutes = data.timeoutMs ? Math.round(data.timeoutMs / 60000) : 30;
           LeucenaApp.showToast(LeucenaI18n.t('toast.cellLockExpiredOwner', displayId, minutes), 'warning');
+          if (typeof LeucenaApp !== 'undefined' && LeucenaApp.onOwnCellLockExpired) {
+            LeucenaApp.onOwnCellLockExpired(data.cellId);
+          }
         } else if (who) {
           LeucenaApp.showToast(LeucenaI18n.t('toast.cellLockExpiredOther', who, displayId), 'info');
         }

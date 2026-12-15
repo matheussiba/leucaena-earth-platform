@@ -267,7 +267,7 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
           lat: event.latLng.lat(), lng: event.latLng.lng()
         });
       }
-      if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.getActiveMode() === 'edit' && LeucenaDrawing.isEditModified()) {
+      if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.getActiveMode() === 'edit') {
         clickedOnFeature = true;
         LeucenaDrawing.exitEditMode();
         return;
@@ -908,6 +908,7 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
   }
 
   function _showBrazilOverview() {
+    _cancelPendingCellZoom();
     gridLayer.forEach(f => gridLayer.remove(f));
     Object.keys(gridData).forEach(k => delete gridData[k]);
     Object.keys(gridCellBounds).forEach(k => delete gridCellBounds[k]);
@@ -990,6 +991,7 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
   }
 
   async function loadStateGrid(uf) {
+    _cancelPendingCellZoom();
     if (typeof LeucenaApp !== 'undefined' && LeucenaApp.logEvent) LeucenaApp.logEvent('grid_load', null, null, { state: uf || 'brazil' });
     _currentState = uf || null;
     if (_brazilIdleListener) {
@@ -1846,21 +1848,96 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     entry.marker.setTitle(getPointTitle(entry.data.fid, newStatus));
   }
 
+  let _cellZoomSeq = 0;
+  let _cellZoomCleanups = [];
+
+  function _cancelPendingCellZoom() {
+    _cellZoomSeq++;
+    while (_cellZoomCleanups.length) {
+      const fn = _cellZoomCleanups.pop();
+      try { fn(); } catch (_) { /* noop */ }
+    }
+  }
+
+  /**
+   * Run `callback` once the map finishes moving (`idle`), or after a short
+   * no-op window (120ms) when a camera call (`fitBounds`/`setZoom`/`setCenter`)
+   * resolved to the exact current viewport and therefore won't emit `idle`.
+   * Prevents dangling `addListenerOnce(map, 'idle')` callbacks from firing
+   * later during user panning/drawing.
+   */
+  function _whenCameraSettles(seq, registerMoveFn, callback) {
+    let moved = false;
+    let done = false;
+    let idleListener = null;
+    let noopTimer = null;
+    let safetyTimer = null;
+
+    const moveListeners = [
+      map.addListener('bounds_changed', () => { moved = true; }),
+      map.addListener('zoom_changed', () => { moved = true; }),
+      map.addListener('center_changed', () => { moved = true; })
+    ];
+
+    function cleanup() {
+      moveListeners.forEach(l => google.maps.event.removeListener(l));
+      if (idleListener) { google.maps.event.removeListener(idleListener); idleListener = null; }
+      if (noopTimer) { clearTimeout(noopTimer); noopTimer = null; }
+      if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+    }
+
+    function finish() {
+      if (done) return;
+      done = true;
+      cleanup();
+      if (seq !== _cellZoomSeq) return;
+      callback();
+    }
+
+    _cellZoomCleanups.push(() => { done = true; cleanup(); });
+    idleListener = google.maps.event.addListenerOnce(map, 'idle', finish);
+
+    registerMoveFn();
+
+    noopTimer = setTimeout(() => {
+      noopTimer = null;
+      if (!moved) finish();
+    }, 120);
+
+    safetyTimer = setTimeout(() => {
+      safetyTimer = null;
+      finish();
+    }, 1800);
+  }
+
   function zoomToCell(cellId) {
     const bounds = getCellBounds(cellId);
-    if (!bounds) return;
+    if (!bounds || !map) return;
 
-    map.setOptions({ restriction: null });
+    _cancelPendingCellZoom();
+    const mySeq = _cellZoomSeq;
 
+    // Clear any existing minZoom / pan snap-back first so fitBounds isn't
+    // clamped (e.g. clicking Home while editing, or re-locking a cell).
+    releasePanRestriction();
+    map.setOptions({ restriction: null, minZoom: null });
+    triggerResize();
+
+    const center = bounds.getCenter();
     const container = document.getElementById('map');
     const padH = Math.round(container.offsetWidth * 0.20);
     const padV = Math.round(container.offsetHeight * 0.20);
-    map.fitBounds(bounds, { top: padV, right: padH, bottom: padV, left: padH });
 
-    google.maps.event.addListenerOnce(map, 'idle', () => {
-      map.setZoom(map.getZoom() + 1);
-      // Wait for the +1 zoom to settle, then lock to this exact viewport
-      google.maps.event.addListenerOnce(map, 'idle', () => {
+    _whenCameraSettles(mySeq, () => {
+      map.fitBounds(bounds, { top: padV, right: padH, bottom: padV, left: padH });
+    }, () => {
+      const maxZoom = map.maxZoom || 22;
+      const targetZoom = Math.min(map.getZoom() + 1, maxZoom);
+      _whenCameraSettles(mySeq, () => {
+        map.setCenter(center);
+        map.setZoom(targetZoom);
+      }, () => {
+        if (_editingCellId && _editingCellId !== String(cellId)) return;
         restrictPanToCell(cellId);
       });
     });
@@ -1871,17 +1948,22 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
    *  during editing (zoomToCell = fitBounds then +1). */
   function zoomToCellAfterUnlock(cellId) {
     const bounds = getCellBounds(cellId);
-    if (!bounds) return;
+    if (!bounds || !map) return;
 
-    map.setOptions({ restriction: null });
+    _cancelPendingCellZoom();
+    const mySeq = _cellZoomSeq;
 
+    map.setOptions({ restriction: null, minZoom: initialZoom != null ? initialZoom : null });
+
+    const center = bounds.getCenter();
     const container = document.getElementById('map');
     const padH = Math.round(container.offsetWidth * 0.20);
     const padV = Math.round(container.offsetHeight * 0.20);
-    map.fitBounds(bounds, { top: padV, right: padH, bottom: padV, left: padH });
 
-    google.maps.event.addListenerOnce(map, 'idle', () => {
-      map.setCenter(bounds.getCenter());
+    _whenCameraSettles(mySeq, () => {
+      map.fitBounds(bounds, { top: padV, right: padH, bottom: padV, left: padH });
+    }, () => {
+      map.setCenter(center);
       if (restrictionBounds) {
         map.setOptions({ restriction: { latLngBounds: restrictionBounds, strictBounds: false } });
       }
@@ -1891,15 +1973,18 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
 
   function zoomToCellViewOnly(cellId) {
     const bounds = getCellBounds(cellId);
-    if (!bounds) return;
+    if (!bounds || !map) return;
+    _cancelPendingCellZoom();
+    const mySeq = _cellZoomSeq;
     releasePanRestriction();
-    map.setOptions({ restriction: null });
+    map.setOptions({ restriction: null, minZoom: initialZoom != null ? initialZoom : null });
     const center = bounds.getCenter();
     const container = document.getElementById('map');
     const padH = Math.round(container.offsetWidth * 0.20);
     const padV = Math.round(container.offsetHeight * 0.20);
-    map.fitBounds(bounds, { top: padV, right: padH, bottom: padV, left: padH });
-    google.maps.event.addListenerOnce(map, 'idle', () => {
+    _whenCameraSettles(mySeq, () => {
+      map.fitBounds(bounds, { top: padV, right: padH, bottom: padV, left: padH });
+    }, () => {
       map.setCenter(center);
       map.setZoom(map.getZoom() + 1);
       if (restrictionBounds) {
@@ -1958,13 +2043,16 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
       }
     }
     if (found === 0) return;
+    _cancelPendingCellZoom();
+    const mySeq = _cellZoomSeq;
     releasePanRestriction();
     map.setOptions({ restriction: null });
     const container = document.getElementById('map');
     const padH = Math.round(container.offsetWidth * 0.15);
     const padV = Math.round(container.offsetHeight * 0.15);
-    map.fitBounds(combined, { top: padV, right: padH, bottom: padV, left: padH });
-    google.maps.event.addListenerOnce(map, 'idle', () => {
+    _whenCameraSettles(mySeq, () => {
+      map.fitBounds(combined, { top: padV, right: padH, bottom: padV, left: padH });
+    }, () => {
       if (restrictionBounds) {
         map.setOptions({ restriction: { latLngBounds: restrictionBounds, strictBounds: false } });
       }
@@ -1979,19 +2067,20 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     const cellBounds = getCellBounds(cellId);
     if (!cellBounds) return;
 
+    const cellCenter = cellBounds.getCenter();
+    map.setCenter(cellCenter);
+
     // Lock to the zoom level zoomToCell settled on
     _editMinZoom = map.getZoom();
     _editZoomEnforced = true;
     _zoomWarnCount = 0;
-    map.setOptions({ minZoom: _editMinZoom });
+    map.setOptions({ minZoom: _editMinZoom, restriction: null });
 
-    // No API restriction; we handle pan enforcement manually via snap-back
-    map.setOptions({ restriction: null });
-
-    _editSafeCenter = map.getCenter();
-    _editAllowedBounds = map.getBounds();
+    _editSafeCenter = cellCenter;
+    _editAllowedBounds = map.getBounds() || bufferBounds(cellBounds, 0.5);
 
     updateZoomButtons();
+    updateAreaLabelsForZoom();
 
     if (panWarningListener) google.maps.event.removeListener(panWarningListener);
     panWarningListener = map.addListener('dragend', () => {
@@ -2280,7 +2369,13 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
       entry.marker.setClickable(clickable);
     }
     if (typeof LeucenaDrawing !== 'undefined') {
-      LeucenaDrawing.setClickable(clickable);
+      if (!clickable) {
+        LeucenaDrawing.setClickable(false);
+      } else if (LeucenaDrawing.syncClickable) {
+        LeucenaDrawing.syncClickable();
+      } else {
+        LeucenaDrawing.setClickable(true);
+      }
     }
   }
 
@@ -2589,6 +2684,7 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
   }
 
   function zoomToInitialView() {
+    _cancelPendingCellZoom();
     map.setOptions({ restriction: null });
     if (initialZoom != null && initialCenter) {
       map.setCenter(initialCenter);
