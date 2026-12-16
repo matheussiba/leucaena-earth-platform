@@ -1,4 +1,4 @@
-/* Feira /feira — Raiz do Cedro on leucaena.earth
+/* Feira /feira — Raiz da Mantiqueira on leucaena.earth
    Lucide-style stroke icons (ISC) for the chrome controls. */
 
 const SECTIONS = [
@@ -26,7 +26,7 @@ const SEAL_WORDS = {
   VV: 'vizinhanca',
 };
 
-const STORE = { name: 'Raiz do Cedro', city: 'Gonçalves, MG' };
+const STORE = { name: 'Raiz da Mantiqueira', city: 'Aiuruoca, MG', phone: '(73) 99827-3001', email: 'feira@leucaena.earth', whatsapp: '5573998273001' };
 
 const PRODUCTS = [
   { id: 'ovos-caipira', name: 'Ovos caipiras', section: 'organicos', seals: ['ORG', 'VV'], unit: '1 dúzia', price: 18, compareAt: 22, stock: 12, art: 'eggs', wash: '#F6F0E4', offerRank: 5, blurb: 'Ovos de galinhas soltas no pasto, gema alta e casca fosca.' },
@@ -299,16 +299,81 @@ function artwork(p) {
 
 const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const CART_KEY = 'leucaena-feira-cart';
-const USER_KEY = 'leucaena-feira-user';
-const CEP_KEY = 'leucaena-feira-cep';
+const SESSION_KEY = 'leucaena-feira-session';
+const DELIVERY_KEY = 'leucaena-feira-delivery';
+const TOKEN_KEY = 'leucena_token';
+
+const DELIVERIES = [
+  {
+    id: '3407',
+    title: 'Entrega em até 1 dia corrido',
+    open: true,
+    status: 'Aberto',
+    min: 100,
+    fee: 6,
+    freeFrom: 160,
+    place: 'Porto Seguro - BA',
+    note: 'Delivery de segunda a sexta.\nATENÇÃO: O VALOR DE FRETE GRÁTIS A PARTIR DE 160,00 SOMENTE É PARA PORTO SEGURO. AS DEMAIS LOCALIDADES O FRETE É A COMBINAR. O VALOR DA TAXA DE ENTREGA PODE VARIAR DE ACORDO COM A LOCALIDADE. O MÍNIMO É R$ 6,00. O PEDIDO DEVE SER REALIZADO COM 24 HORAS DE ANTECEDÊNCIA.\nQUANDO FINALIZAR O PEDIDO É NECESSÁRIO ENTRAR EM CONTATO PELO ZAP: 73 998273001 PARA COMBINAR O HORÁRIO E LOCAL DA ENTREGA. OS PEDIDOS DEVEM SER REALIZADOS COM 24 HORAS DE ANTECEDÊNCIA.',
+  },
+  {
+    id: '2458',
+    title: 'Entrega qui 24',
+    open: false,
+    status: 'Fechado',
+    min: 50,
+    fee: 6,
+    place: 'Porto Seguro - BA',
+    note: 'A plataforma de compras encerra o recebimento de pedidos às 12 horas de quarta-feira. Na quinta-feira pela manhã será feita a entrega.\nORLA NORTE, MUNDAÍ, PARAÍSO DOS PATAXÓS, CENTRO E OUTEIROS\nA PARTIR DAS 7:00',
+  },
+  {
+    id: '3546',
+    title: 'Entrega qui 24',
+    open: false,
+    status: 'Fechado',
+    min: 70,
+    fee: 10,
+    place: 'Porto Seguro - BA',
+    note: 'A plataforma de compras encerra o recebimento de pedidos às 12 horas de quarta-feira. Na quinta-feira pela manhã será feita a entrega.\nBairros de Porto Seguro.\nA PARTIR DAS 7:00 HORAS',
+  },
+  {
+    id: '4101',
+    title: 'Entrega em até 1 dia corrido',
+    open: true,
+    status: 'Aberto',
+    min: 80,
+    fee: 8,
+    freeFrom: 180,
+    place: 'Baependi - MG',
+    note: 'Entrega em Baependi. O pedido entra na rota da semana, saindo de Aiuruoca.',
+  },
+  {
+    id: '4102',
+    title: 'Entrega em até 1 dia corrido',
+    open: true,
+    status: 'Aberto',
+    min: 80,
+    fee: 8,
+    freeFrom: 180,
+    place: 'Caxambu - MG',
+    note: 'Entrega em Caxambu, na sequência de Baependi.',
+  },
+];
 
 const state = {
   query: '',
   cart: [],
   user: null,
-  cep: null,
+  delivery: null,
   confirmed: null,
+  address: null,
+  pix: { name: '', key: '', type: 'e-mail' },
+  accountOrderId: null,
+  ordersAdmin: false,
 };
+const ORDER_STATUS = { feito: 'Pedido Feito', preparado: 'Preparado', entregue: 'Entregue' };
+const ADDRESS_TYPES = { residence: 'Entregar na minha residência', concierge: 'Entregar na portaria' };
+
+let adminDraft = null;
 
 let spy = null;
 let toastTimer = 0;
@@ -331,10 +396,6 @@ function qtyOf(id) {
 function queryNorm() {
   return norm(state.query.trim());
 }
-function storeHit(q) {
-  if (q.length < 3) return false;
-  return norm(`${STORE.name} ${STORE.city}`).includes(q);
-}
 function productHit(p, q) {
   const sealText = (p.seals || []).map((s) => `${s} ${SEAL_WORDS[s] || ''}`).join(' ');
   const blob = norm([p.name, p.blurb, p.editorial || '', p.tag || '', p.unit, sealText].join(' '));
@@ -343,12 +404,12 @@ function productHit(p, q) {
 function visibleItems(section) {
   const q = queryNorm();
   let list = section.id === 'ofertas'
-    ? PRODUCTS.filter((p) => p.compareAt)
-    : PRODUCTS.filter((p) => p.section === section.id);
+    ? PRODUCTS.filter((p) => p.compareAt && p.active !== false)
+    : PRODUCTS.filter((p) => p.section === section.id && p.active !== false);
   if (section.id === 'ofertas') {
     list = list.slice().sort((a, b) => (a.offerRank ?? 50) - (b.offerRank ?? 50));
   }
-  if (!q || storeHit(q)) return list;
+  if (!q) return list;
   return list.filter((p) => productHit(p, q));
 }
 function isDual(section, p) {
@@ -390,10 +451,16 @@ function metaHTML(p) {
 function cardHTML(p) {
   return `<article class="pcard">${mediaHTML(p)}${metaHTML(p)}</article>`;
 }
+function dualMark(p) {
+  if (p.dualWhere === 'ofertas') {
+    return `<span class="star" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="#E2B43A" stroke="#8C7010" stroke-width="1.2" stroke-linejoin="round" d="m12 2.4 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.2 6.2 20.3l1.1-6.5L2.6 9.2l6.5-.9z"/></svg></span>`;
+  }
+  return `<span class="dot" style="background:${p.dot || CLAY}"></span>`;
+}
 function dualHTML(p) {
   return `<article class="dual">
     <div class="dual-copy" data-open="${p.id}" tabindex="0">
-      <p class="dual-tag"><span class="dot" style="background:${p.dot || CLAY}"></span>${esc(p.tag || p.name)}</p>
+      <p class="dual-tag">${dualMark(p)}${esc(p.tag || p.name)}</p>
       <p class="dual-text">${esc(p.editorial || p.blurb)}</p>
     </div>
     <div class="dual-side">${mediaHTML(p)}${metaHTML(p)}</div>
@@ -437,18 +504,17 @@ function renderVitrine() {
   const q = queryNorm();
   const results = document.getElementById('results');
   const shelves = document.getElementById('shelves');
-  const matched = !q ? PRODUCTS : (storeHit(q) ? PRODUCTS : PRODUCTS.filter((p) => productHit(p, q)));
+  const pool = PRODUCTS.filter((p) => p.active !== false);
+  const matched = !q ? pool : pool.filter((p) => productHit(p, q));
   renderNav();
   if (q && !matched.length) {
     results.textContent = '';
-    shelves.innerHTML = '<div class="empty"><p class="empty-title">Nada com esse nome na banca.</p><p>Tente folha, polpa, mel, sabonete — ou o produtor, Raiz do Cedro.</p></div>';
+    shelves.innerHTML = `<div class="empty"><p class="empty-title">Nada com esse nome na banca.</p><p>Tente o nome do produto: folha, polpa, mel, sabonete.</p></div>`;
     if (spy) spy.disconnect();
     return;
   }
   if (!q) results.textContent = '';
-  else if (storeHit(q)) {
-    results.innerHTML = `Toda a banca de ${esc(STORE.name)}. <button type="button" id="clear-results">Limpar</button>`;
-  } else {
+  else {
     const n = matched.length;
     results.innerHTML = `${n} ${n === 1 ? 'item' : 'itens'} para “${esc(state.query.trim())}”. <button type="button" id="clear-results">Limpar</button>`;
   }
@@ -497,21 +563,56 @@ function paintUser() {
   const label = state.user ? state.user.name : 'Entrar';
   document.getElementById('enter-label').textContent = label;
   document.getElementById('enter-btn').setAttribute('aria-label', state.user ? `Conta de ${state.user.name}` : 'Entrar');
+  const admin = Boolean(state.user && state.user.admin);
+  document.getElementById('admin-btn').hidden = !admin;
+  document.getElementById('orders-btn').hidden = !state.user;
+  const weekNav = document.getElementById('week-nav');
+  if (weekNav) weekNav.hidden = !admin;
+  const adminOpen = document.getElementById('admin-open');
+  if (adminOpen) adminOpen.hidden = !admin;
+}
+function deliveryById(id) {
+  return DELIVERIES.find((d) => d.id === id) || null;
 }
 function paintDelivery() {
   const label = document.getElementById('delivery-label');
-  if (!state.cep) {
-    label.textContent = 'Veja se entregamos na sua área';
-    return;
-  }
-  label.textContent = state.cep.ok
-    ? `Entregamos em ${state.cep.area}`
-    : `Ainda não entregamos em ${state.cep.cep}`;
+  label.textContent = state.delivery ? state.delivery.title : 'Veja se entregamos na sua área';
+}
+function cartSubtotal() {
+  return state.cart.reduce((sum, line) => {
+    const p = byId(line.id);
+    return p ? sum + p.price * line.qty : sum;
+  }, 0);
+}
+function feeFor(sub) {
+  const d = state.delivery;
+  if (!d || !d.open) return null;
+  if (d.freeFrom && sub >= d.freeFrom) return 0;
+  return d.fee;
 }
 function shipNote() {
-  if (!state.cep) return 'A entrega entra na rota depois da consulta de CEP. Esta reserva não cobra frete agora.';
-  if (state.cep.ok) return `Entregamos em ${state.cep.area}. A reserva não cobra frete agora.`;
-  return `O CEP ${state.cep.cep} ainda está fora da rota.`;
+  const d = state.delivery;
+  if (!d) return 'Escolha a opção de entrega do seu bairro antes de reservar.';
+  if (!d.open) return 'Essa rota está fechada.';
+  const sub = cartSubtotal();
+  if (sub < d.min) return `Pedido mínimo ${brl.format(d.min)} nesta rota.`;
+  if (feeFor(sub) === 0) return `Frete grátis a partir de ${brl.format(d.freeFrom)} em ${d.place}.`;
+  return `Taxa de entrega ${brl.format(d.fee)}. Combine horário e local no Zap 73 998273001.`;
+}
+function paintLoc() {
+  const box = document.getElementById('loc-options');
+  if (!box) return;
+  box.innerHTML = DELIVERIES.map((d) => `
+    <button type="button" class="loc-card${d.open ? '' : ' is-closed'}" id="card_delivery_${d.id}" data-delivery="${d.id}"${d.open ? '' : ' disabled'}>
+      <div class="loc-top">
+        <span class="loc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="17.5" r="3.5"></circle><circle cx="18.5" cy="17.5" r="3.5"></circle><path d="M5.5 17.5 9 8h5l2.5 9.5M9 8l-1-3H6"></path></svg></span>
+        <span class="loc-title">${esc(d.title)}</span>
+        <span class="loc-status ${d.open ? 'is-open' : 'is-closed'}">${esc(d.status)}</span>
+      </div>
+      <div class="loc-meta">Pedido mínimo ${brl.format(d.min)} · Taxa de entrega: ${brl.format(d.fee)}</div>
+      <div class="loc-label">Locais de entrega</div>
+      <div class="loc-place">${esc(d.place)}<span class="loc-note"> · ${esc(d.note)}</span></div>
+    </button>`).join('');
 }
 function renderDrawer() {
   const list = document.getElementById('drawer-list');
@@ -519,8 +620,9 @@ function renderDrawer() {
   const top = list.scrollTop;
   if (state.confirmed) {
     const c = state.confirmed;
-    list.innerHTML = `<div class="confirm"><p class="dialog-kicker">Reserva</p><h3>Pedido anotado na banca.</h3><p>${c.n} ${c.n === 1 ? 'item' : 'itens'} para ${esc(c.who)}, na rota de ${esc(c.area)} (CEP ${esc(c.cep)}).</p></div>`;
-    foot.innerHTML = '<button type="button" class="btn-primary btn-block" data-close="drawer">Voltar à feira</button>';
+    list.innerHTML = `<div class="confirm"><p class="dialog-kicker">Pedido</p><h3>#${esc(c.number || '')}</h3><p>${c.n} ${c.n === 1 ? 'item' : 'itens'} para ${esc(c.who)}, ${esc(c.title)}, em ${esc(c.area)}.</p></div>`;
+    foot.innerHTML = `<button type="button" class="btn-primary btn-block" id="see-order">Ver pedido</button>
+      <button type="button" class="btn-ghost btn-block" data-close="drawer">Voltar à feira</button>`;
     return;
   }
   if (!state.cart.length) {
@@ -530,6 +632,7 @@ function renderDrawer() {
   }
   list.innerHTML = state.cart.map((line) => {
     const p = byId(line.id);
+    if (!p) return '';
     return `<article class="line">
       <div class="line-art">${artwork(p)}</div>
       <div>
@@ -543,8 +646,12 @@ function renderDrawer() {
       </div>
     </article>`;
   }).join('');
-  const sub = state.cart.reduce((sum, l) => sum + byId(l.id).price * l.qty, 0);
+  const sub = cartSubtotal();
+  const fee = feeFor(sub);
+  const feeRow = fee == null ? '' : `<div class="subtotal"><span>Taxa</span><strong>${fee === 0 ? 'Grátis' : brl.format(fee)}</strong></div>
+    <div class="subtotal"><span>Total</span><strong>${brl.format(sub + fee)}</strong></div>`;
   foot.innerHTML = `<div class="subtotal"><span>Subtotal</span><strong>${brl.format(sub)}</strong></div>
+    ${feeRow}
     <p class="ship-note">${esc(shipNote())}</p>
     <button type="button" class="btn-primary btn-block" id="reserve">Reservar pedido</button>`;
   list.scrollTop = top;
@@ -613,68 +720,494 @@ function openProduct(id) {
         <p class="product-text${editorial ? ' is-editorial' : ''}">${esc(editorial ? p.editorial : p.blurb)}</p>
         <div class="price-row" style="margin-top:14px">${priceBits(p)}</div>
         <p class="stock">${stockLabel(p.stock)}</p>
-        <p class="origin">Raiz do Cedro · Gonçalves, MG</p>
+        <p class="origin">${esc(STORE.name)} · ${esc(STORE.city)}</p>
       </div>
     </div>`;
   openLayer('modal-product');
 }
 
-const ROUTES = {
-  11: 'Litoral Norte paulista',
-  12: 'Vale do Paraíba',
-  13: 'Piracicaba, Campinas e região',
-  19: 'Limeira, Rio Claro e entorno',
-  37: 'Sul de Minas e Serra da Mantiqueira',
-};
-function checkCep(raw) {
-  const d = String(raw || '').replace(/\D/g, '');
-  if (d.length !== 8) return { error: 'Informe os 8 números do CEP.' };
-  const cep = `${d.slice(0, 5)}-${d.slice(5)}`;
-  const area = ROUTES[d.slice(0, 2)];
-  if (area) return { cep, ok: true, area };
-  return { cep, ok: false, area: '' };
-}
-function paintCepResult() {
-  const box = document.getElementById('cep-result');
-  const hint = document.getElementById('cep-hint');
-  if (!state.cep || state.cep.error) {
-    box.innerHTML = '';
-    return;
-  }
-  hint.textContent = '';
-  hint.className = 'hint';
-  if (state.cep.ok) {
-    box.innerHTML = `<div class="result-box"><strong>Sim, entregamos.</strong><p>${esc(state.cep.area)}. Pedidos até terça saem na quinta; até sexta, no sábado.</p></div>`;
-  } else {
-    box.innerHTML = `<div class="result-box is-no"><strong>Ainda não chegamos nesse CEP.</strong><p>A banca hoje cobre a Mantiqueira, o Sul de Minas, Campinas, Piracicaba e o Vale do Paraíba.</p></div>`;
-  }
+function chooseDelivery(id) {
+  const d = deliveryById(id);
+  if (!d || !d.open) return;
+  state.delivery = d;
+  try { localStorage.setItem(DELIVERY_KEY, d.id); } catch { /* ignore */ }
+  paintDelivery();
+  closeLayer('modal-cep');
+  if (!document.getElementById('drawer').hidden) renderDrawer();
+  toast(d.title);
 }
 function reserve() {
   if (!state.cart.length) return;
-  if (!state.cep) {
-    const hint = document.getElementById('cep-hint');
-    hint.textContent = 'Consulte o CEP para reservar na rota.';
-    hint.className = 'hint';
+  if (!state.user) {
+    openAuth();
+    toast('Entre para reservar o pedido.');
+    return;
+  }
+  const d = state.delivery;
+  if (!d || !d.open) {
+    paintLoc();
     openLayer('modal-cep', { keep: true });
+    toast('Escolha uma entrega aberta.');
     return;
   }
-  if (!state.cep.ok) {
-    toast('Esse CEP ainda está fora da rota.');
+  const sub = cartSubtotal();
+  if (sub < d.min) {
+    toast(`O mínimo desta rota é ${brl.format(d.min)}.`);
     return;
   }
-  const n = state.cart.reduce((sum, l) => sum + l.qty, 0);
-  state.confirmed = {
-    n,
-    who: state.user ? state.user.name : 'a banca',
-    cep: state.cep.cep,
-    area: state.cep.area,
+  openCheckout();
+}
+
+function buyerAuthHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  if (state.user && state.user.token) headers.Authorization = `Bearer ${state.user.token}`;
+  else if (state.user && state.user.admin) {
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (token) headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+function fmtDay(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('pt-BR');
+}
+function fmtWhen(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('pt-BR', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+function waDigits(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length === 10 || digits.length === 11) return `55${digits}`;
+  return digits;
+}
+function blankAddress() {
+  const user = state.user || {};
+  const saved = state.address || {};
+  return {
+    name: saved.name || user.name || '',
+    email: saved.email || user.email || '',
+    phone: saved.phone || '',
+    cep: saved.cep || '',
+    street: saved.street || '',
+    number: saved.number || '',
+    complement: saved.complement || '',
+    district: saved.district || '',
+    city: saved.city || '',
+    state: saved.state || '',
+    recipient: saved.recipient || saved.name || user.name || '',
+    deliveryType: saved.deliveryType || 'residence',
   };
-  state.cart = [];
+}
+function addressFields(address) {
+  const a = address || blankAddress();
+  const required = new Set(['name', 'phone', 'street', 'number', 'district', 'city']);
+  const input = (label, name, value, wide) => `<label class="${wide ? 'span-2' : ''}">${label}<input name="${name}" value="${esc(value || '')}"${required.has(name) ? ' required' : ''} /></label>`;
+  return `<div class="checkout-grid">
+    ${input('Nome', 'name', a.name, true)}
+    ${input('Email', 'email', a.email)}
+    ${input('Telefone', 'phone', a.phone)}
+    ${input('CEP', 'cep', a.cep)}
+    ${input('Rua', 'street', a.street)}
+    ${input('Número', 'number', a.number)}
+    ${input('Complemento', 'complement', a.complement)}
+    ${input('Bairro', 'district', a.district)}
+    ${input('Cidade', 'city', a.city)}
+    ${input('Estado', 'state', a.state)}
+    ${input('Destinatário', 'recipient', a.recipient)}
+    <label>Entrega
+      <select name="deliveryType">
+        <option value="residence"${a.deliveryType !== 'concierge' ? ' selected' : ''}>Entregar na minha residência</option>
+        <option value="concierge"${a.deliveryType === 'concierge' ? ' selected' : ''}>Entregar na portaria</option>
+      </select>
+    </label>
+  </div>`;
+}
+function readAddressForm(form) {
+  const data = new FormData(form);
+  const address = {};
+  ['name', 'email', 'phone', 'cep', 'street', 'number', 'complement', 'district', 'city', 'state', 'recipient', 'deliveryType'].forEach((key) => {
+    address[key] = String(data.get(key) || '').trim();
+  });
+  return address;
+}
+function openCheckout() {
+  const d = state.delivery;
+  const sub = cartSubtotal();
+  const fee = feeFor(sub);
+  document.getElementById('checkout-route').textContent = `${d.title} · ${d.place}. Produtos ${brl.format(sub)}, frete ${fee === 0 ? 'grátis' : brl.format(fee || 0)}.`;
+  document.getElementById('checkout-form').innerHTML = `${addressFields(blankAddress())}
+    <button type="submit" class="btn-primary btn-block" id="checkout-submit">Confirmar pedido</button>`;
+  openLayer('modal-checkout');
+}
+async function loadAddress() {
+  if (!state.user) return;
+  try {
+    const res = await fetch('/feira/api/address', { headers: buyerAuthHeaders(), cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.address = data.address || null;
+  } catch { /* ignore */ }
+}
+async function loadPix() {
+  try {
+    const res = await fetch('/feira/api/pix', { cache: 'no-store' });
+    if (!res.ok) return;
+    state.pix = await res.json();
+  } catch { /* ignore */ }
+}
+function applyBuyer(data) {
+  state.user = {
+    name: data.name,
+    email: data.email || '',
+    admin: false,
+    guest: true,
+    buyerId: data.buyerId,
+    token: data.token,
+  };
+  writeSession({
+    admin: false,
+    guest: true,
+    name: data.name,
+    email: data.email || '',
+    buyerId: data.buyerId,
+    token: data.token,
+  });
+  paintUser();
+}
+function showAccount(tab, orderId) {
+  if (tab === 'shop') {
+    document.body.classList.remove('is-account');
+    document.getElementById('orders-screen').hidden = true;
+    return;
+  }
+  if (!state.user) {
+    openAuth();
+    return;
+  }
+  document.body.classList.add('is-account');
+  document.getElementById('orders-screen').hidden = false;
+  document.querySelectorAll('[data-account]').forEach((btn) => {
+    btn.classList.toggle('is-on', btn.dataset.account === tab);
+  });
+  if (tab === 'address') renderAddressBook();
+  else if (tab === 'week') renderWeek();
+  else if (orderId) renderOrderDetail(orderId);
+  else renderOrdersList();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function statusControl(order, admin) {
+  if (!admin) return `<span class="status-pill is-${esc(order.status)}">${esc(ORDER_STATUS[order.status] || order.status)}</span>`;
+  const options = Object.entries(ORDER_STATUS).map(([id, label]) => (
+    `<option value="${id}"${order.status === id ? ' selected' : ''}>${label}</option>`
+  )).join('');
+  return `<select class="status-select is-${esc(order.status)}" data-status="${esc(order.id)}">${options}</select>`;
+}
+async function renderOrdersList() {
+  state.accountOrderId = null;
+  const main = document.getElementById('orders-main');
+  main.innerHTML = '<div class="orders-card"><div class="orders-empty">Carregando pedidos…</div></div>';
+  try {
+    const res = await fetch('/feira/api/orders', { headers: buyerAuthHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não foi possível carregar os pedidos.');
+    state.ordersAdmin = Boolean(data.admin);
+    const orders = data.orders || [];
+    const title = data.admin ? 'Pedidos da banca' : 'Pedidos';
+    if (!orders.length) {
+      main.innerHTML = `<div class="orders-card"><div class="orders-head"><h2>${title}</h2></div><p class="orders-empty">Nenhum pedido ainda. Reserve na banca para ver a encomenda aqui.</p></div>`;
+      return;
+    }
+    main.innerHTML = `<div class="orders-card">
+      <div class="orders-head"><h2>${title}</h2></div>
+      <div class="orders-table-wrap"><table class="orders-table">
+        <thead><tr>
+          <th>Pedido</th><th>Loja</th><th>Total</th><th>A receber</th><th>Entrega</th><th>Feito em</th><th>Data entrega</th><th>Forma</th>
+        </tr></thead>
+        <tbody>${orders.map((order) => `<tr>
+          <td><div class="order-actions"><button type="button" class="order-badge" data-order="${esc(order.id)}">#${esc(order.number)}</button><button type="button" class="repeat-link" data-repeat="${esc(order.id)}">Repetir compra</button></div></td>
+          <td><div class="store-cell"><img src="/img/leucaena-earth-logo.png" alt="" /><span>${esc(order.store)}</span></div></td>
+          <td>${brl.format(order.total)}</td>
+          <td><span class="pay-pill">${brl.format(order.total)} <span>(PIX)</span></span></td>
+          <td>${statusControl(order, data.admin)}</td>
+          <td>${esc(fmtDay(order.createdAt))}</td>
+          <td>${esc(order.delivery && order.delivery.title)}</td>
+          <td>${esc(order.delivery && order.delivery.method)}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>
+    </div>`;
+  } catch (err) {
+    main.innerHTML = `<div class="orders-card"><p class="orders-empty">${esc(err.message || 'Sem conexão com a banca.')}</p></div>`;
+  }
+}
+function fullAddress(address) {
+  return [address.street, address.number, address.complement ? `(${address.complement})` : '', address.district, address.city, address.state]
+    .filter(Boolean).join(', ');
+}
+function whatsText(order, pix) {
+  const lines = order.items.map((item, i) => `${i + 1}) ${item.qty} × ${item.name} (${item.unit}) = ${brl.format(item.line)}`);
+  const address = order.address || {};
+  let text = `*📦 Pedido #${order.number} - ${order.store}*\n\n*🛒 Produtos*\n\n${lines.join('\n')}\n`;
+  text += `\n*💰 Financeiro*\n\nProdutos: ${brl.format(order.products)}\nFrete: ${brl.format(order.freight)}\nContribuição: ${brl.format(order.contribution)}\nTOTAL: ${brl.format(order.total)}\n`;
+  text += `*A PAGAR: ${brl.format(order.total)}*\n`;
+  if (pix && pix.key) text += `Nome da conta Pix: ${pix.name}\nTipo: ${pix.type}\nChave Pix: ${pix.key}\n`;
+  text += `\n*🚚 Entrega*\n\n*Prazo: ${order.delivery.title}*\nCliente: ${address.name}\nEndereço: ${fullAddress(address)}\n`;
+  if (address.recipient) text += `Destinatário: ${address.recipient}\n`;
+  text += `${ADDRESS_TYPES[address.deliveryType] || ADDRESS_TYPES.residence}\n`;
+  return text;
+}
+async function renderOrderDetail(id) {
+  state.accountOrderId = id;
+  const main = document.getElementById('orders-main');
+  main.innerHTML = '<div class="orders-card"><div class="orders-empty">Abrindo o pedido…</div></div>';
+  try {
+    const [orderRes, pixRes] = await Promise.all([
+      fetch(`/feira/api/orders/${id}`, { headers: buyerAuthHeaders(), cache: 'no-store' }),
+      fetch('/feira/api/pix', { cache: 'no-store' }),
+    ]);
+    const data = await orderRes.json();
+    if (!orderRes.ok) throw new Error(data.error || 'Pedido não encontrado.');
+    if (pixRes.ok) state.pix = await pixRes.json();
+    const order = data.order;
+    const pix = state.pix || {};
+    const address = order.address || {};
+    const route = deliveryById(order.delivery && order.delivery.id);
+    const receipt = order.receipt
+      ? (String(order.receipt).startsWith('data:application/pdf')
+        ? '<p class="receipt-note">Comprovante em PDF anexado.</p>'
+        : `<img class="receipt-preview" alt="Comprovante anexado" src="${order.receipt}" />`)
+      : '';
+    const pixBlock = pix.key
+      ? `<h3>PIX: ${brl.format(order.total)}</h3>
+        <p><strong>Nome:</strong> ${esc(pix.name)}</p>
+        <p class="pix-line"><span><strong>Chave Pix:</strong> ${esc(pix.key)}</span>
+          <button type="button" class="pix-copy" id="copy-pix">Copiar chave</button></p>
+        <p><strong>Tipo de chave:</strong> ${esc(pix.type || 'e-mail')}</p>`
+      : `<h3>PIX: ${brl.format(order.total)}</h3><p>A banca ainda não cadastrou a chave Pix.</p>`;
+    main.innerHTML = `<div class="order-detail">
+      <div class="orders-card">
+        <div class="order-block">
+          <button type="button" class="order-whatsapp back-orders" data-account-back>Pedidos</button>
+          <h2 class="order-total">Pedido #${esc(order.number)} · ${esc(fmtWhen(order.createdAt))}</h2>
+          <button type="button" class="order-whatsapp" id="repeat-order">Repetir compra</button>
+          <p class="repeat-note">A banca atualiza o estoque toda semana. O que acabou não volta para o carrinho.</p>
+          <button type="button" class="order-whatsapp" id="order-whatsapp">Enviar cópia do pedido para o WhatsApp</button>
+          <hr />
+          <p class="order-kicker">Comprovante</p>
+          <label class="btn-ghost" style="display:inline-flex;align-items:center;height:40px;padding:0 14px;cursor:pointer;">
+            ${order.receipt ? 'Alterar comprovante' : 'Anexar comprovante'}
+            <input id="receipt-file" type="file" accept="image/png,image/jpeg,application/pdf" hidden />
+          </label>
+          ${order.receipt ? '<button type="button" class="pix-copy" id="receipt-delete">Excluir</button>' : ''}
+          ${receipt}
+          <p class="order-kicker">Valor a pagar</p>
+          ${pixBlock}
+          <p class="order-kicker">Informações da loja</p>
+          <div class="store-cell"><img src="/img/leucaena-earth-logo.png" alt="" /><h3>${esc(order.store)}</h3></div>
+          <p><button type="button" class="store-zap" id="store-whatsapp">Enviar mensagem por WhatsApp</button></p>
+          <p>${esc(STORE.phone)}</p>
+          <p>${esc(STORE.email)}</p>
+          <p class="order-kicker">Informações da entrega</p>
+          <h3>${esc(address.name)}</h3>
+          ${address.email ? `<p>${esc(address.email)}</p>` : ''}
+          <p>${esc(fullAddress(address))}</p>
+          ${address.cep ? `<p>CEP: ${esc(address.cep)}</p>` : ''}
+          ${address.complement ? `<p>Complemento: ${esc(address.complement)}</p>` : ''}
+          ${address.recipient ? `<p>Destinatário: ${esc(address.recipient)}</p>` : ''}
+          <p>${esc(ADDRESS_TYPES[address.deliveryType] || ADDRESS_TYPES.residence)}</p>
+          <p>Contato: ${esc(address.phone)}</p>
+          <p class="order-kicker">Pedido</p>
+          <ul class="order-lines">${order.items.map((item) => `<li><span>${esc(item.qty)} × ${esc(item.name)} (${esc(item.unit)})</span><strong>${brl.format(item.line)}</strong></li>`).join('')}</ul>
+          <p class="order-kicker">Valor do pedido</p>
+          <p>Produtos: ${brl.format(order.products)}</p>
+          <p>Frete: ${brl.format(order.freight)}</p>
+          <p>Contribuição: ${brl.format(order.contribution)}</p>
+          <p class="order-total">TOTAL: ${brl.format(order.total)}</p>
+          <p class="order-kicker">Pagamento</p>
+          <h3>A PAGAR: ${brl.format(order.total)}</h3>
+        </div>
+      </div>
+      <aside class="order-side">
+        <h3>Entrega/Retirada</h3>
+        <p><strong>${esc(order.delivery.method)}</strong> ${esc(order.delivery.title)}</p>
+        <p>Locais de entrega: <strong>${esc(order.delivery.place)}</strong></p>
+        ${route ? `<p>${esc(route.note).replace(/\n/g, '<br />')}</p>` : ''}
+        <p class="order-kicker">Status</p>
+        ${statusControl(order, data.admin)}
+      </aside>
+    </div>`;
+    state.repeatSource = order;
+    main.dataset.whatsapp = whatsText(order, pix);
+    main.dataset.clientPhone = waDigits(address.phone);
+  } catch (err) {
+    main.innerHTML = `<div class="orders-card"><p class="orders-empty">${esc(err.message || 'Sem conexão com a banca.')}</p></div>`;
+  }
+}
+function renderAddressBook() {
+  const main = document.getElementById('orders-main');
+  main.innerHTML = `<div class="orders-card"><div class="order-block">
+    <h2 class="order-total">Meus endereços</h2>
+    <p>Este endereço entra na encomenda e no detalhe do pedido.</p>
+    <form id="address-form" class="address-form">
+      ${addressFields(blankAddress())}
+      <button type="submit" class="btn-primary">Salvar endereço</button>
+      <p id="address-status" class="hint"></p>
+    </form>
+  </div></div>`;
+}
+async function submitOrder(form) {
+  const button = document.getElementById('checkout-submit');
+  const address = readAddressForm(form);
+  button.disabled = true;
+  button.textContent = 'Anotando…';
+  try {
+    const res = await fetch('/feira/api/orders', {
+      method: 'POST',
+      headers: buyerAuthHeaders(),
+      body: JSON.stringify({
+        deliveryId: state.delivery && state.delivery.id,
+        address,
+        items: state.cart.map((line) => {
+          const product = byId(line.id);
+          return { id: line.id, qty: line.qty, name: product && product.name, unit: product && product.unit, price: product && product.price };
+        }),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não foi possível anotar o pedido.');
+    state.address = address;
+    const n = state.cart.reduce((sum, line) => sum + line.qty, 0);
+    state.confirmed = {
+      n,
+      who: address.name,
+      title: state.delivery.title,
+      area: state.delivery.place,
+      number: data.order.number,
+      id: data.order.id,
+    };
+    state.accountOrderId = data.order.id;
+    state.cart = [];
+    persistCart();
+    paintBadge();
+    paintSteppers();
+    closeLayer('modal-checkout');
+    renderDrawer();
+    if (document.getElementById('drawer').hidden) openLayer('drawer');
+    document.getElementById('live').textContent = `Pedido ${data.order.number} anotado.`;
+  } catch (err) {
+    button.disabled = false;
+    button.textContent = 'Confirmar pedido';
+    toast(err.message || 'Não foi possível anotar o pedido.');
+  }
+}
+async function saveAddress(form) {
+  const status = document.getElementById('address-status');
+  status.textContent = 'Salvando…';
+  try {
+    const res = await fetch('/feira/api/address', {
+      method: 'PUT',
+      headers: buyerAuthHeaders(),
+      body: JSON.stringify({ address: readAddressForm(form) }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não salvou o endereço.');
+    state.address = data.address;
+    status.textContent = 'Endereço salvo.';
+  } catch (err) {
+    status.textContent = err.message || 'Não salvou o endereço.';
+  }
+}
+async function patchOrder(id, body) {
+  const res = await fetch(`/feira/api/orders/${id}`, {
+    method: 'PATCH',
+    headers: buyerAuthHeaders(),
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    toast(data.error || 'Não foi possível atualizar o pedido.');
+    return false;
+  }
+  return true;
+}
+
+function applyRepeat(order) {
+  const kept = [];
+  const missing = [];
+  const trimmed = [];
+  for (const item of order.items || []) {
+    const product = byId(item.id);
+    if (!product || product.active === false || product.stock < 1) {
+      missing.push(item.name);
+      continue;
+    }
+    const qty = Math.min(item.qty, product.stock);
+    if (qty < item.qty) trimmed.push(`${item.name} (fica ${qty})`);
+    kept.push({ id: item.id, qty });
+  }
+  if (!kept.length) {
+    toast('Nenhum item deste pedido está na banca esta semana.');
+    return;
+  }
+  state.cart = kept;
   persistCart();
   paintBadge();
   paintSteppers();
+  state.confirmed = null;
+  document.body.classList.remove('is-account');
+  document.getElementById('orders-screen').hidden = true;
   renderDrawer();
-  document.getElementById('live').textContent = 'Pedido anotado na banca.';
+  if (document.getElementById('drawer').hidden) openLayer('drawer');
+  const bits = [`${kept.length} ${kept.length === 1 ? 'item voltou' : 'itens voltaram'} para o carrinho, no preço de agora.`];
+  if (trimmed.length) bits.push(`Estoque menor: ${trimmed.join(', ')}.`);
+  if (missing.length) bits.push(`Fora esta semana: ${missing.join(', ')}.`);
+  toast(bits.join(' '));
+  document.getElementById('live').textContent = bits.join(' ');
+}
+async function repeatFromId(id) {
+  try {
+    const res = await fetch(`/feira/api/orders/${id}`, { headers: buyerAuthHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não foi possível repetir o pedido.');
+    applyRepeat(data.order);
+  } catch (err) {
+    toast(err.message || 'Não foi possível repetir o pedido.');
+  }
+}
+async function renderWeek() {
+  const main = document.getElementById('orders-main');
+  main.innerHTML = '<div class="orders-card"><div class="orders-empty">Montando o compilado…</div></div>';
+  try {
+    const res = await fetch('/feira/api/week', { headers: buyerAuthHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não foi possível montar a semana.');
+    const pick = (data.pick || []).map((item) => `<li><span>${esc(item.qty)} × ${esc(item.name)}</span><strong>${esc(item.unit)}</strong></li>`).join('');
+    const cities = (data.cities || []).map((city) => `
+      <section class="week-city${city.demo ? ' is-demo' : ''}">
+        <header>
+          <h3>${esc(city.city)}${city.state ? ` · ${esc(city.state)}` : ''}</h3>
+          <p>${city.demo ? 'Exemplo da rota' : `${city.orders} ${city.orders === 1 ? 'pedido' : 'pedidos'}`}</p>
+        </header>
+        <ul class="order-lines">${(city.items || []).map((item) => `<li><span>${esc(item.qty)} × ${esc(item.name)}</span><strong>${esc(item.unit)}</strong></li>`).join('')}</ul>
+      </section>`).join('');
+    const stops = (data.stops || []).map((stop, i) => `<li><span>${i + 1}</span>${esc(stop)}</li>`).join('');
+    main.innerHTML = `<div class="orders-card"><div class="order-block week-board">
+      <p class="order-kicker">Beta</p>
+      <h2 class="order-total">A separar</h2>
+      <p>Soma do que ainda não foi entregue. Baependi e Caxambu entram como exemplo enquanto não houver pedido real nessas cidades.</p>
+      <p class="order-kicker">Na banca</p>
+      ${pick ? `<ul class="order-lines">${pick}</ul>` : '<p>Nenhum pedido real em aberto. Os números abaixo são o exemplo da rota.</p>'}
+      <p class="order-kicker">Por cidade</p>
+      <div class="week-cities">${cities}</div>
+      <p class="order-kicker">Rota</p>
+      <p>Sai de Aiuruoca, passa primeiro em Baependi e segue para Caxambu. Outra cidade com pedido fica no compilado, fora deste mapa de teste.</p>
+      <ol class="week-stops">${stops}</ol>
+      ${data.maps ? `<a class="btn-primary week-map" href="${esc(data.maps)}" target="_blank" rel="noopener">Abrir rota no Google Maps</a>` : ''}
+    </div></div>`;
+  } catch (err) {
+    main.innerHTML = `<div class="orders-card"><p class="orders-empty">${esc(err.message || 'Sem conexão com a banca.')}</p></div>`;
+  }
 }
 
 function loadCart() {
@@ -689,19 +1222,261 @@ function loadCart() {
     return [];
   }
 }
-function loadUser() {
+function loadDelivery() {
   try {
-    const u = JSON.parse(localStorage.getItem(USER_KEY) || 'null');
-    if (u && typeof u.email === 'string' && typeof u.name === 'string') return u;
-  } catch { /* ignore */ }
-  return null;
+    const d = deliveryById(localStorage.getItem(DELIVERY_KEY));
+    return d && d.open ? d : null;
+  } catch {
+    return null;
+  }
 }
-function loadCep() {
+function readSession() {
+  try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch { return null; }
+}
+function writeSession(value) {
   try {
-    const c = JSON.parse(localStorage.getItem(CEP_KEY) || 'null');
-    if (c && typeof c.cep === 'string' && typeof c.ok === 'boolean') return c;
+    if (value == null) localStorage.removeItem(SESSION_KEY);
+    else localStorage.setItem(SESSION_KEY, JSON.stringify(value));
   } catch { /* ignore */ }
-  return null;
+}
+async function fetchMe(token) {
+  if (!token) return null;
+  try {
+    const res = await fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+function applyCatalog(list) {
+  PRODUCTS.splice(0, PRODUCTS.length, ...list.map((p) => ({ ...p, seals: [...(p.seals || [])] })));
+  PRODUCT_MAP.clear();
+  PRODUCTS.forEach((p) => PRODUCT_MAP.set(p.id, p));
+  state.cart = state.cart.filter((line) => byId(line.id) && byId(line.id).active !== false);
+}
+async function loadCatalog() {
+  try {
+    const res = await fetch('/feira/api/catalog', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.products) && data.products.length) applyCatalog(data.products);
+  } catch { /* keep the seed */ }
+}
+function stripAuthQuery() {
+  const url = new URL(location.href);
+  ['google_auth_code', 'feira_guest', 'auth_error'].forEach((key) => url.searchParams.delete(key));
+  history.replaceState({}, '', url.pathname + url.search + url.hash);
+}
+async function adoptUser() {
+  const params = new URLSearchParams(location.search);
+  const googleCode = params.get('google_auth_code');
+  const guestCode = params.get('feira_guest');
+  const authError = params.get('auth_error');
+  if (googleCode || guestCode || authError) stripAuthQuery();
+  if (authError) toast('Não foi possível entrar com o Google.');
+  if (googleCode) {
+    try {
+      const res = await fetch('/api/auth/exchange-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: googleCode }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.username === 'msb' && data.token) {
+          localStorage.setItem(TOKEN_KEY, data.token);
+          const me = await fetchMe(data.token);
+          const name = (me && (me.full_name || me.username)) || 'msb';
+          state.user = { name, admin: true, email: (me && me.email) || '' };
+          writeSession({ admin: true, name });
+          toast('Banca aberta para você.');
+          return;
+        }
+      }
+    } catch { /* fall through */ }
+  }
+  if (guestCode) {
+    try {
+      const res = await fetch('/feira/api/guest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: guestCode }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        applyBuyer(data);
+        toast(`Olá, ${data.name}.`);
+        return;
+      }
+    } catch { /* fall through */ }
+  }
+  const session = readSession();
+  if (session && session.signedOut) {
+    state.user = null;
+    return;
+  }
+  if (session && session.admin) {
+    const me = await fetchMe(localStorage.getItem(TOKEN_KEY));
+    if (me && me.username === 'msb') {
+      state.user = { name: me.full_name || me.username, admin: true, email: me.email || '' };
+      return;
+    }
+    writeSession(null);
+  }
+  if (session && session.guest && session.token) {
+    try {
+      const res = await fetch('/feira/api/me', {
+        headers: { Authorization: `Bearer ${session.token}` },
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const me = await res.json();
+        state.user = { ...session, ...me, admin: false, guest: true, token: session.token };
+        return;
+      }
+    } catch { /* ignore */ }
+    writeSession(null);
+  }
+  const me = await fetchMe(localStorage.getItem(TOKEN_KEY));
+  if (me && me.username === 'msb') {
+    state.user = { name: me.full_name || me.username, admin: true, email: me.email || '' };
+    writeSession({ admin: true, name: state.user.name });
+  }
+}
+
+const ADMIN_SECTIONS = [
+  ['organicos', 'Orgânicos'],
+  ['hortalicas', 'Hortaliças'],
+  ['agro', 'Agroecológicos'],
+  ['chas', 'Temperos e chás'],
+  ['polpas', 'Polpas'],
+  ['bio', 'Biocosmética'],
+];
+function adminCard(p, i) {
+  const sectionOpts = ADMIN_SECTIONS.map(([id, label]) => (
+    `<option value="${id}"${p.section === id ? ' selected' : ''}>${label}</option>`
+  )).join('');
+  const seal = (p.seals && p.seals[0]) || 'ORG';
+  const sealOpts = ['ORG', 'AE', 'ART', 'PANC', 'VV'].map((s) => (
+    `<option value="${s}"${seal === s ? ' selected' : ''}>${s}</option>`
+  )).join('');
+  return `<article class="admin-card" data-i="${i}">
+    <div class="admin-grid">
+      <label>Nome<input data-f="name" value="${esc(p.name)}" /></label>
+      <label>Seção<select data-f="section">${sectionOpts}</select></label>
+      <label>Preço<input data-f="price" inputmode="decimal" value="${p.price}" /></label>
+      <label>De (desconto)<input data-f="compareAt" inputmode="decimal" value="${p.compareAt ?? ''}" placeholder="vazio" /></label>
+      <label>Estoque<input data-f="stock" inputmode="numeric" value="${p.stock}" /></label>
+    </div>
+    <div class="admin-grid">
+      <label>Unidade<input data-f="unit" value="${esc(p.unit || '')}" /></label>
+      <label>Selo<select data-f="seal">${sealOpts}</select></label>
+    </div>
+    <div class="admin-checks">
+      <label><input type="checkbox" data-f="active"${p.active === false ? '' : ' checked'} /> À venda</label>
+      <label><input type="checkbox" data-f="destaque"${p.dualWhere ? ' checked' : ''} /> Destaque</label>
+    </div>
+    <div class="admin-wide"><label>Texto<textarea data-f="blurb">${esc(p.blurb || '')}</textarea></label></div>
+    <button type="button" class="linkish" data-admin-remove="${i}">Remover</button>
+  </article>`;
+}
+function renderAdmin() {
+  const pix = state.pix || {};
+  const body = document.getElementById('admin-body');
+  body.innerHTML = `<form id="admin-pix" class="admin-pix">
+      <h3>Pix da banca</h3>
+      <label>Nome da conta<input name="name" value="${esc(pix.name || '')}" maxlength="80" /></label>
+      <label>Chave Pix<input name="key" value="${esc(pix.key || '')}" maxlength="120" /></label>
+      <label>Tipo
+        <select name="type">
+          ${['e-mail', 'telefone', 'CPF', 'aleatória'].map((type) => `<option${(pix.type || 'e-mail') === type ? ' selected' : ''}>${type}</option>`).join('')}
+        </select>
+      </label>
+      <button type="submit" class="btn-primary">Salvar Pix</button>
+    </form>
+    <div class="admin-tools">
+      <button type="button" class="btn-primary" id="admin-add">Novo item</button>
+      <button type="button" class="btn-primary" id="admin-save">Salvar banca</button>
+    </div>
+    <p id="admin-status" class="hint"></p>
+    <div class="admin-list">${adminDraft.map(adminCard).join('')}</div>`;
+}
+function patchDraft(index, field, el) {
+  const p = adminDraft[index];
+  if (!p) return;
+  if (field === 'price' || field === 'stock') {
+    const n = Number(String(el.value).replace(',', '.'));
+    if (Number.isFinite(n)) p[field] = field === 'stock' ? Math.round(n) : n;
+    return;
+  }
+  if (field === 'compareAt') {
+    if (String(el.value).trim() === '') p.compareAt = null;
+    else {
+      const n = Number(String(el.value).replace(',', '.'));
+      p.compareAt = Number.isFinite(n) ? n : null;
+    }
+    return;
+  }
+  if (field === 'section') {
+    p.section = el.value;
+    if (p.dualWhere) p.dualWhere = el.value;
+    return;
+  }
+  if (field === 'seal') {
+    p.seals = [el.value];
+    return;
+  }
+  if (field === 'active') {
+    p.active = el.checked;
+    return;
+  }
+  if (field === 'destaque') {
+    if (el.checked) {
+      p.dualWhere = p.section;
+      p.tag = (p.tag || p.name || 'DESTAQUE').toUpperCase();
+      p.editorial = p.editorial || p.blurb || p.name;
+      p.dot = p.dot || '#B8522E';
+    } else {
+      delete p.dualWhere;
+    }
+    return;
+  }
+  p[field] = el.value;
+  if (field === 'name' && p.dualWhere) p.tag = String(el.value || 'DESTAQUE').toUpperCase();
+}
+async function openAdmin() {
+  if (!state.user || !state.user.admin) return;
+  adminDraft = PRODUCTS.map((p) => ({ ...p, seals: [...(p.seals || [])] }));
+  await loadPix();
+  renderAdmin();
+  openLayer('modal-admin');
+}
+async function saveAdmin() {
+  const status = document.getElementById('admin-status');
+  status.textContent = 'Salvando…';
+  try {
+    const res = await fetch('/feira/api/catalog', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ''}`,
+      },
+      body: JSON.stringify({ products: adminDraft }),
+    });
+    if (!res.ok) {
+      status.textContent = 'Não salvou. Entre de novo como msb.';
+      return;
+    }
+    const data = await res.json();
+    applyCatalog(Array.isArray(data.products) ? data.products : adminDraft);
+    persistCart();
+    renderVitrine();
+    paintBadge();
+    status.textContent = 'Banca atualizada para todo mundo.';
+  } catch {
+    status.textContent = 'Sem conexão com a banca.';
+  }
 }
 
 function openAuth() {
@@ -710,7 +1485,8 @@ function openAuth() {
   if (state.user) {
     inn.hidden = true;
     out.hidden = false;
-    document.getElementById('auth-hello').textContent = `Você entrou como ${state.user.name}.`;
+    const role = state.user.admin ? ' Você administra a banca.' : '';
+    document.getElementById('auth-hello').textContent = `Você entrou como ${state.user.name}.${role}`;
     document.getElementById('auth-title').textContent = 'Sua entrada';
   } else {
     inn.hidden = false;
@@ -720,17 +1496,19 @@ function openAuth() {
   openLayer('modal-auth');
 }
 
-function boot() {
+async function boot() {
   if (new Set(PRODUCTS.map((p) => p.id)).size !== PRODUCTS.length) {
     console.error('ids duplicados na feira');
   }
+  await loadCatalog();
   state.cart = loadCart();
-  state.user = loadUser();
-  state.cep = loadCep();
+  state.delivery = loadDelivery();
+  await adoptUser();
+  await loadAddress();
   paintUser();
   paintDelivery();
+  paintLoc();
   paintBadge();
-  if (state.cep) paintCepResult();
   renderVitrine();
 
   const qInput = document.getElementById('q');
@@ -766,11 +1544,7 @@ function boot() {
   });
 
   document.getElementById('delivery-btn').addEventListener('click', () => {
-    const hint = document.getElementById('cep-hint');
-    hint.textContent = '';
-    hint.className = 'hint';
-    if (state.cep) document.getElementById('cep').value = state.cep.cep;
-    paintCepResult();
+    paintLoc();
     openLayer('modal-cep');
   });
   document.getElementById('cart-btn').addEventListener('click', () => {
@@ -779,59 +1553,197 @@ function boot() {
     openLayer('drawer');
   });
   document.getElementById('enter-btn').addEventListener('click', openAuth);
-
-  document.getElementById('cep').addEventListener('input', (e) => {
-    const d = e.target.value.replace(/\D/g, '').slice(0, 8);
-    e.target.value = d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
-  });
-  document.getElementById('cep-form').addEventListener('submit', (e) => {
+  document.getElementById('orders-btn').addEventListener('click', () => showAccount('orders'));
+  document.getElementById('admin-btn').addEventListener('click', openAdmin);
+  document.getElementById('test-login').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const res = checkCep(document.getElementById('cep').value);
-    const hint = document.getElementById('cep-hint');
-    if (res.error) {
-      state.cep = null;
-      document.getElementById('cep-result').innerHTML = '';
-      hint.textContent = res.error;
-      hint.className = 'hint is-no';
-      paintDelivery();
+    const status = document.getElementById('test-login-status');
+    status.hidden = false;
+    status.textContent = 'Entrando…';
+    try {
+      const res = await fetch('/feira/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('test-user').value,
+          password: document.getElementById('test-pass').value,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Não entrou.');
+      applyBuyer(data);
+      await loadAddress();
+      status.textContent = '';
+      closeLayer('modal-auth');
+      toast(`Olá, ${data.name}. Pode reservar o pedido.`);
+    } catch (err) {
+      status.textContent = err.message || 'Não entrou.';
+    }
+  });
+  document.getElementById('checkout-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitOrder(e.target);
+  });
+  document.getElementById('orders-screen').addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-account]');
+    if (tab) {
+      showAccount(tab.dataset.account);
       return;
     }
-    state.cep = res;
-    try { localStorage.setItem(CEP_KEY, JSON.stringify(state.cep)); } catch { /* ignore */ }
-    hint.textContent = '';
-    paintDelivery();
-    paintCepResult();
-    if (!document.getElementById('drawer').hidden) renderDrawer();
-  });
-
-  document.getElementById('auth-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const email = document.getElementById('email').value.trim();
-    const err = document.getElementById('auth-error');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      err.hidden = false;
+    if (e.target.closest('[data-account-back]')) {
+      renderOrdersList();
       return;
     }
-    err.hidden = true;
-    const raw = email.split('@')[0].replace(/[._-]+/g, ' ').trim();
-    const name = raw.replace(/\b\p{L}/gu, (c) => c.toLocaleUpperCase('pt-BR')).slice(0, 28) || 'Visitante';
-    state.user = { email, name };
-    try { localStorage.setItem(USER_KEY, JSON.stringify(state.user)); } catch { /* ignore */ }
-    paintUser();
+    const repeatBtn = e.target.closest('[data-repeat]');
+    if (repeatBtn) {
+      repeatFromId(repeatBtn.dataset.repeat);
+      return;
+    }
+    if (e.target.closest('#repeat-order') && state.repeatSource) {
+      applyRepeat(state.repeatSource);
+      return;
+    }
+    const orderBtn = e.target.closest('[data-order]');
+    if (orderBtn) {
+      renderOrderDetail(orderBtn.dataset.order);
+      return;
+    }
+    if (e.target.closest('#order-whatsapp')) {
+      const main = document.getElementById('orders-main');
+      const phone = main.dataset.clientPhone || '';
+      const text = encodeURIComponent(main.dataset.whatsapp || '');
+      window.open(`https://wa.me/${phone}?text=${text}`, '_blank', 'noopener');
+      return;
+    }
+    if (e.target.closest('#store-whatsapp')) {
+      window.open(`https://wa.me/${STORE.whatsapp}?text=${encodeURIComponent('Olá')}`, '_blank', 'noopener');
+      return;
+    }
+    if (e.target.closest('#copy-pix')) {
+      const key = state.pix && state.pix.key;
+      if (key && navigator.clipboard) navigator.clipboard.writeText(key).then(() => toast('Chave copiada'));
+      else toast(key || 'Sem chave Pix');
+      return;
+    }
+    if (e.target.closest('#receipt-delete') && state.accountOrderId) {
+      patchOrder(state.accountOrderId, { receipt: null }).then((ok) => { if (ok) renderOrderDetail(state.accountOrderId); });
+    }
+  });
+  document.getElementById('orders-screen').addEventListener('change', async (e) => {
+    const select = e.target.closest('[data-status]');
+    if (!select) return;
+    const ok = await patchOrder(select.dataset.status, { status: select.value });
+    if (ok) toast('Status atualizado.');
+    else if (state.accountOrderId) renderOrderDetail(state.accountOrderId);
+    else renderOrdersList();
+  });
+  document.getElementById('orders-screen').addEventListener('submit', (e) => {
+    if (e.target.id !== 'address-form') return;
+    e.preventDefault();
+    saveAddress(e.target);
+  });
+  document.getElementById('orders-main').addEventListener('change', (e) => {
+    const input = e.target.closest('#receipt-file');
+    if (!input || !input.files || !input.files[0] || !state.accountOrderId) return;
+    const file = input.files[0];
+    if (file.size > 300000) {
+      toast('O comprovante precisa ter até 300 KB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const ok = await patchOrder(state.accountOrderId, { receipt: reader.result });
+      if (ok) renderOrderDetail(state.accountOrderId);
+    };
+    reader.readAsDataURL(file);
+  });
+  document.getElementById('admin-body').addEventListener('submit', async (e) => {
+    if (e.target.id !== 'admin-pix') return;
+    e.preventDefault();
+    const data = new FormData(e.target);
+    const pix = { name: data.get('name'), key: data.get('key'), type: data.get('type') };
+    const status = document.getElementById('admin-status');
+    try {
+      const res = await fetch('/feira/api/pix', {
+        method: 'PUT',
+        headers: buyerAuthHeaders(),
+        body: JSON.stringify(pix),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Não salvou o Pix.');
+      state.pix = body.pix;
+      status.textContent = 'Pix da banca atualizado.';
+    } catch (err) {
+      status.textContent = err.message || 'Não salvou o Pix.';
+    }
+  });
+  document.getElementById('orders-open').addEventListener('click', () => {
     closeLayer('modal-auth');
-    toast(`Olá, ${name}. A banca já sabe o seu nome.`);
+    showAccount('orders');
+  });
+  document.getElementById('google-btn').addEventListener('click', () => {
+    writeSession(null);
+    location.href = '/auth/google?return=/feira';
   });
   document.getElementById('logout-btn').addEventListener('click', () => {
+    if (state.user && state.user.admin) writeSession({ signedOut: true });
+    else writeSession(null);
     state.user = null;
-    try { localStorage.removeItem(USER_KEY); } catch { /* ignore */ }
     paintUser();
     closeLayer('modal-auth');
+  });
+  document.getElementById('admin-open').addEventListener('click', () => {
+    closeLayer('modal-auth');
+    openAdmin();
+  });
+  document.getElementById('admin-body').addEventListener('input', (e) => {
+    const card = e.target.closest('[data-i]');
+    const field = e.target.dataset.f;
+    if (!card || !field || field === 'active' || field === 'destaque') return;
+    patchDraft(Number(card.dataset.i), field, e.target);
+  });
+  document.getElementById('admin-body').addEventListener('change', (e) => {
+    const card = e.target.closest('[data-i]');
+    const field = e.target.dataset.f;
+    if (!card || !field) return;
+    if (field === 'active' || field === 'destaque' || field === 'section' || field === 'seal') {
+      patchDraft(Number(card.dataset.i), field, e.target);
+    }
+  });
+  document.getElementById('admin-body').addEventListener('click', (e) => {
+    if (e.target.closest('#admin-add')) {
+      adminDraft.unshift({
+        id: `item-${Date.now()}`,
+        name: 'Novo item',
+        section: 'organicos',
+        seals: ['ORG'],
+        unit: 'unidade',
+        price: 10,
+        compareAt: null,
+        stock: 1,
+        art: 'greens',
+        wash: '#E7F0E4',
+        blurb: '',
+        active: true,
+      });
+      renderAdmin();
+      return;
+    }
+    if (e.target.closest('#admin-save')) {
+      saveAdmin();
+      return;
+    }
+    const remove = e.target.closest('[data-admin-remove]');
+    if (remove) {
+      adminDraft.splice(Number(remove.dataset.adminRemove), 1);
+      renderAdmin();
+    }
   });
 
   const socialCopy = {
-    whatsapp: 'WhatsApp do coletivo: @raizdocedro',
-    facebook: 'Facebook do coletivo: Raiz do Cedro',
-    instagram: 'Instagram do coletivo: @raizdocedro',
+    whatsapp: 'WhatsApp da banca: 73 998273001',
+    facebook: 'Facebook da Raiz da Mantiqueira',
+    instagram: 'Instagram da Raiz da Mantiqueira',
   };
   document.querySelectorAll('[data-social]').forEach((btn) => {
     btn.addEventListener('click', () => toast(socialCopy[btn.dataset.social] || 'Contato do coletivo'));
@@ -865,10 +1777,21 @@ function boot() {
       reserve();
       return;
     }
+    if (e.target.closest('#see-order')) {
+      const id = state.confirmed && state.confirmed.id;
+      closeLayer('drawer');
+      showAccount('orders', id);
+      return;
+    }
     if (e.target.closest('#goto-ofertas')) {
       closeLayer('drawer');
       const ofertas = document.getElementById('ofertas');
       if (ofertas) ofertas.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const pick = e.target.closest('[data-delivery]');
+    if (pick) {
+      chooseDelivery(pick.dataset.delivery);
       return;
     }
     const open = e.target.closest('[data-open]');
