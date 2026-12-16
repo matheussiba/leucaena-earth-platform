@@ -142,9 +142,7 @@ window.LeucenaCollab = (function () {
     socket.on('connect', () => {
       socket.emit('user:join', { username });
       if (typeof LeucenaMap !== 'undefined' && LeucenaMap.getCurrentState) {
-        // The map may still be restoring the saved UF at connect time, so fall
-        // back to the persisted choice; its absence means the user is on Brasil.
-        var currentUf = LeucenaMap.getCurrentState() || localStorage.getItem('leucena_selected_state') || 'BR';
+        var currentUf = LeucenaMap.getCurrentState() || localStorage.getItem('leucena_selected_region') || localStorage.getItem('leucena_selected_state') || 'BR';
         socket.emit('user:locationState', { state: currentUf });
       }
       if (typeof LeucenaApp !== 'undefined' && LeucenaApp.logEvent) LeucenaApp.logEvent('socket_connect');
@@ -368,8 +366,12 @@ window.LeucenaCollab = (function () {
     if (typeof LeucenaMap === 'undefined') return;
     const currentState = LeucenaMap.getCurrentState();
     if (cellState && cellState !== currentState) {
-      if (typeof LeucenaApp !== 'undefined' && LeucenaApp.selectStateFromMap) {
-        LeucenaApp.selectStateFromMap(cellState);
+      if (typeof LeucenaApp !== 'undefined') {
+        if (cellState.length === 3 && LeucenaApp.selectCountryFromMap) {
+          LeucenaApp.selectCountryFromMap(cellState);
+        } else if (LeucenaApp.selectStateFromMap) {
+          LeucenaApp.selectStateFromMap(cellState);
+        }
       }
       await new Promise(r => setTimeout(r, 1500));
     }

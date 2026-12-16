@@ -668,6 +668,7 @@ window.LeucenaApp = (function () {
     setupVerificationBanner();
     setupExpansionBanner();
     setupRegionPicker();
+    setupCitySearch();
     tryRestoreSession().finally(() => { maybeOpenAuthFromHash(); });
     loadRankingWidget();
 
@@ -704,6 +705,7 @@ window.LeucenaApp = (function () {
         ['ranking-modal', closeRankingModal],
         ['users-online-modal', closeUsersOnlineModal],
         ['celebration-modal', closeCelebration],
+        ['world-welcome-modal', closeWorldWelcomeModal],
         ['region-picker-modal', closeRegionPicker],
       ];
       for (const [id, closeFn] of modalCloseMap) {
@@ -796,6 +798,17 @@ window.LeucenaApp = (function () {
         mapTypeBtn.textContent = map.getMapTypeId() === 'satellite' || map.getMapTypeId() === 'hybrid'
           ? LeucenaI18n.t('tool.map') : LeucenaI18n.t('tool.satellite');
       }
+    }
+
+    if (typeof _updateRegionChipLabel === 'function') {
+      _updateRegionChipLabel(typeof LeucenaMap !== 'undefined' ? LeucenaMap.getCurrentState() : null);
+    }
+    if (typeof syncOverviewSidebarMode === 'function') {
+      syncOverviewSidebarMode(typeof LeucenaMap !== 'undefined' ? LeucenaMap.getCurrentState() : null);
+    }
+    if (typeof _renderCountriesGrid === 'function') {
+      const worldSearchEl = document.getElementById('region-world-search');
+      _renderCountriesGrid(worldSearchEl ? worldSearchEl.value : '');
     }
   }
 
@@ -1841,9 +1854,59 @@ window.LeucenaApp = (function () {
   var REGION_ORDER = ['Sudeste', 'Sul', 'Centro-Oeste', 'Nordeste', 'Norte'];
 
   /**
+   * Cookie + localStorage persistence for last visited region (UF, country ISO3, 'BR', or 'WORLD').
+   */
+  function _setRegionCookie(val) {
+    try {
+      document.cookie = 'leucena_region=' + encodeURIComponent(val || 'BR') + '; max-age=31536000; path=/; SameSite=Lax';
+    } catch (_) { /* ignore */ }
+  }
+
+  function _getRegionCookie() {
+    try {
+      var m = document.cookie.match(/(?:^|;\s*)leucena_region=([^;]+)/);
+      return m ? decodeURIComponent(m[1]).trim().toUpperCase() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function _savePersistedRegion(code) {
+    var val = code || 'BR';
+    _setRegionCookie(val);
+    try {
+      localStorage.setItem('leucena_selected_region', val);
+      if (val === 'BR' || val === 'WORLD') {
+        localStorage.removeItem('leucena_selected_state');
+      } else {
+        localStorage.setItem('leucena_selected_state', val);
+      }
+    } catch (_) { /* ignore */ }
+  }
+
+  function _readPersistedRegion() {
+    try {
+      var ck = _getRegionCookie();
+      if (ck) return ck;
+      var reg = localStorage.getItem('leucena_selected_region');
+      if (reg) return reg.trim().toUpperCase();
+      var legacyUf = localStorage.getItem('leucena_selected_state');
+      if (legacyUf) return legacyUf.trim().toUpperCase();
+    } catch (_) { /* ignore */ }
+    return null;
+  }
+
+  function _normalizeSearchText(str) {
+    return String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+  }
+
+  /**
    * If the page URL has ?region=... (or legacy ?state=...), validate it,
-   * remove the param from the address bar, and return a valid UF code or null.
-   * Examples: ?region=sp → SP, ?region=MG → MG. BR/Brasil/Brazil values → null (no full-grid view).
+   * remove the param from the address bar, and return a region code ('SP', 'USA', 'WORLD', 'BR') or null.
    */
   function _consumeRegionQueryParam() {
     try {
@@ -1858,22 +1921,225 @@ window.LeucenaApp = (function () {
 
       if (raw == null || String(raw).trim() === '') return null;
       var u = String(raw).trim().toUpperCase();
-      if (u === 'BR' || u === 'ALL' || u === 'BRASIL' || u === 'BRAZIL') return null;
-      if (!/^[A-Z]{2}$/.test(u)) return null;
-      if (!UF_META[u]) return null;
-      return u;
+      if (u === 'WORLD' || u === 'EARTH' || u === 'MUNDO') return 'WORLD';
+      if (u === 'BR' || u === 'BRA' || u === 'ALL' || u === 'BRASIL' || u === 'BRAZIL') return 'BR';
+      if (/^[A-Z]{2}$/.test(u) && UF_META[u]) return u;
+      if (/^[A-Z]{3}$/.test(u)) return u;
+      return null;
     } catch (e) {
+      return null;
+    }
+  }
+
+  function _consumeSimCountryParam() {
+    try {
+      var params = new URLSearchParams(window.location.search);
+      if (!params.has('sim_country')) return null;
+      var raw = params.get('sim_country');
+      return raw ? String(raw).trim().toUpperCase() : null;
+    } catch (_) {
       return null;
     }
   }
 
   var _regionPickerReady = false;
   var _stateCounts = {};
-  var _selectedUF = null;
+  var _selectedUF = null; // null = Brazil overview, 'WORLD' = World overview, 'SP' = BR UF, 'USA' = country ISO3
   var _pendingMapInit = null;
   var _brazilStats = {};
   var _brazilTotals = null;
+  var _worldStats = {};
+  var _worldTotals = null;
+  var _overviewMode = 'brazil'; // 'brazil' | 'world'
   var _brazilStatsSort = 'area';
+  var _countriesMeta = [];
+  var _countriesByCode = {};
+  var _countriesByIso2 = {};
+  var _regionPickerTab = 'brazil'; // 'brazil' | 'world'
+
+  var CONTINENT_ORDER = [
+    'south_america',
+    'central_america_caribbean',
+    'north_america',
+    'africa',
+    'asia_middle_east',
+    'europe_med',
+    'oceania'
+  ];
+
+  // IANA Timezone -> ISO2 country fallback for instant client-side visitor detection
+  var BRAZIL_TIMEZONES = new Set([
+    'America/Sao_Paulo', 'America/Fortaleza', 'America/Recife', 'America/Araguaina',
+    'America/Maceio', 'America/Bahia', 'America/Belem', 'America/Santarem',
+    'America/Manaus', 'America/Boa_Vista', 'America/Porto_Velho', 'America/Eirunepe',
+    'America/Rio_Branco', 'America/Cuiaba', 'America/Campo_Grande', 'America/Noronha',
+    'Brazil/East', 'Brazil/West', 'Brazil/Acre', 'Brazil/DeNoronha'
+  ]);
+
+  var TZ_TO_ISO2 = {
+    'America/New_York': 'US', 'America/Chicago': 'US', 'America/Denver': 'US',
+    'America/Los_Angeles': 'US', 'America/Phoenix': 'US', 'America/Anchorage': 'US',
+    'Pacific/Honolulu': 'US', 'America/Detroit': 'US', 'America/Indiana/Indianapolis': 'US',
+    'America/Mexico_City': 'MX', 'America/Cancun': 'MX', 'America/Monterrey': 'MX',
+    'America/Tijuana': 'MX', 'America/Merida': 'MX', 'America/Chihuahua': 'MX',
+    'America/Argentina/Buenos_Aires': 'AR', 'America/Buenos_Aires': 'AR',
+    'America/Bogota': 'CO', 'America/Lima': 'PE', 'America/Santiago': 'CL',
+    'America/Caracas': 'VE', 'America/Guayaquil': 'EC', 'America/La_Paz': 'BO',
+    'America/Asuncion': 'PY', 'America/Montevideo': 'UY', 'America/Paramaribo': 'SR',
+    'America/Guyana': 'GY', 'America/Cayenne': 'FR', 'America/Costa_Rica': 'CR',
+    'America/Panama': 'PA', 'America/Guatemala': 'GT', 'America/Tegucigalpa': 'HN',
+    'America/Managua': 'NI', 'America/El_Salvador': 'SV', 'America/Belize': 'BZ',
+    'America/Havana': 'CU', 'America/Santo_Domingo': 'DO', 'America/Port-au-Prince': 'HT',
+    'America/Jamaica': 'JM', 'America/Puerto_Rico': 'PR', 'America/Port_of_Spain': 'TT',
+    'America/Nassau': 'BS', 'America/Barbados': 'BB', 'America/Curacao': 'CW',
+    'America/Toronto': 'CA', 'America/Vancouver': 'CA', 'America/Montreal': 'CA',
+    'Europe/Lisbon': 'PT', 'Atlantic/Madeira': 'PT', 'Atlantic/Azores': 'PT',
+    'Europe/Madrid': 'ES', 'Atlantic/Canary': 'ES', 'Europe/Paris': 'FR',
+    'Europe/Rome': 'IT', 'Europe/Athens': 'GR', 'Europe/Malta': 'MT',
+    'Europe/Zagreb': 'HR', 'Europe/Tirane': 'AL', 'Europe/Podgorica': 'ME',
+    'Europe/London': 'GB', 'Europe/Berlin': 'DE', 'Europe/Amsterdam': 'NL',
+    'Europe/Brussels': 'BE', 'Europe/Zurich': 'CH', 'Europe/Vienna': 'AT',
+    'Europe/Stockholm': 'SE', 'Europe/Oslo': 'NO', 'Europe/Helsinki': 'FI',
+    'Europe/Warsaw': 'PL', 'Europe/Moscow': 'RU', 'Europe/Istanbul': 'TR',
+    'Asia/Nicosia': 'CY', 'Asia/Jerusalem': 'IL', 'Asia/Beirut': 'LB',
+    'Asia/Amman': 'JO', 'Asia/Damascus': 'SY', 'Asia/Baghdad': 'IQ',
+    'Asia/Tehran': 'IR', 'Asia/Riyadh': 'SA', 'Asia/Dubai': 'AE',
+    'Asia/Qatar': 'QA', 'Asia/Bahrain': 'BH', 'Asia/Kuwait': 'KW',
+    'Asia/Muscat': 'OM', 'Asia/Aden': 'YE', 'Asia/Karachi': 'PK',
+    'Asia/Kolkata': 'IN', 'Asia/Calcutta': 'IN', 'Asia/Colombo': 'LK',
+    'Asia/Kathmandu': 'NP', 'Asia/Dhaka': 'BD', 'Asia/Thimphu': 'BT',
+    'Indian/Maldives': 'MV', 'Asia/Yangon': 'MM', 'Asia/Bangkok': 'TH',
+    'Asia/Vientiane': 'LA', 'Asia/Phnom_Penh': 'KH', 'Asia/Ho_Chi_Minh': 'VN',
+    'Asia/Saigon': 'VN', 'Asia/Kuala_Lumpur': 'MY', 'Asia/Singapore': 'SG',
+    'Asia/Brunei': 'BN', 'Asia/Jakarta': 'ID', 'Asia/Makassar': 'ID',
+    'Asia/Jayapura': 'ID', 'Asia/Manila': 'PH', 'Asia/Dili': 'TL',
+    'Asia/Shanghai': 'CN', 'Asia/Hong_Kong': 'HK', 'Asia/Macau': 'MO',
+    'Asia/Taipei': 'TW', 'Asia/Tokyo': 'JP', 'Asia/Seoul': 'KR',
+    'Australia/Sydney': 'AU', 'Australia/Melbourne': 'AU', 'Australia/Brisbane': 'AU',
+    'Australia/Perth': 'AU', 'Australia/Adelaide': 'AU', 'Australia/Darwin': 'AU',
+    'Australia/Hobart': 'AU', 'Pacific/Port_Moresby': 'PG', 'Pacific/Fiji': 'FJ',
+    'Pacific/Noumea': 'NC', 'Pacific/Tahiti': 'PF', 'Pacific/Guam': 'GU',
+    'Pacific/Auckland': 'NZ',
+    'Africa/Cairo': 'EG', 'Africa/Casablanca': 'MA', 'Africa/Algiers': 'DZ',
+    'Africa/Tunis': 'TN', 'Africa/Tripoli': 'LY', 'Africa/Khartoum': 'SD',
+    'Africa/Lagos': 'NG', 'Africa/Accra': 'GH', 'Africa/Dakar': 'SN',
+    'Africa/Abidjan': 'CI', 'Africa/Douala': 'CM', 'Africa/Kinshasa': 'CD',
+    'Africa/Luanda': 'AO', 'Africa/Nairobi': 'KE', 'Africa/Addis_Ababa': 'ET',
+    'Africa/Dar_es_Salaam': 'TZ', 'Africa/Kampala': 'UG', 'Africa/Kigali': 'RW',
+    'Africa/Maputo': 'MZ', 'Africa/Harare': 'ZW', 'Africa/Lusaka': 'ZM',
+    'Africa/Johannesburg': 'ZA', 'Africa/Windhoek': 'NA', 'Africa/Gaborone': 'BW',
+    'Indian/Antananarivo': 'MG', 'Indian/Mauritius': 'MU', 'Indian/Mahe': 'SC',
+    'Indian/Reunion': 'FR', 'Atlantic/Cape_Verde': 'CV'
+  };
+
+  function _getCountryDisplayName(meta) {
+    if (!meta) return '';
+    var lang = (typeof LeucenaI18n !== 'undefined' && LeucenaI18n.getLang) ? LeucenaI18n.getLang() : 'pt';
+    return meta[lang] || meta.pt || meta.en || meta.code;
+  }
+
+  function _searchCountries(query) {
+    var q = _normalizeSearchText(query);
+    var rawLower = String(query || '').trim().toLowerCase();
+    if (!q && !rawLower) return _countriesMeta.map(function (c) { return { meta: c, matchedAlias: null, score: 0 }; });
+    var scored = [];
+    for (var i = 0; i < _countriesMeta.length; i++) {
+      var c = _countriesMeta[i];
+      var bestScore = 0;
+      var matchedAlias = null;
+      var disp = _getCountryDisplayName(c);
+      var dispNorm = _normalizeSearchText(disp);
+
+      if (c.code.toLowerCase() === q || (c.iso2 && c.iso2.toLowerCase() === q)) {
+        bestScore = 100;
+      } else if (dispNorm === q) {
+        bestScore = 98;
+      } else if (dispNorm.indexOf(q) === 0) {
+        bestScore = 90;
+      } else if (dispNorm.indexOf(q) !== -1) {
+        bestScore = 70;
+      }
+
+      if (bestScore < 95 && Array.isArray(c.aliases)) {
+        for (var j = 0; j < c.aliases.length; j++) {
+          var a = c.aliases[j];
+          var aLow = a.toLowerCase();
+          var aNorm = _normalizeSearchText(a);
+          var s = 0;
+          if ((q && aNorm === q) || (rawLower && aLow === rawLower)) s = 95;
+          else if ((q && aNorm.indexOf(q) === 0) || (rawLower && aLow.indexOf(rawLower) === 0)) s = 85;
+          else if ((q && aNorm.indexOf(q) !== -1) || (rawLower && aLow.indexOf(rawLower) !== -1)) s = 60;
+          if (s > bestScore) {
+            bestScore = s;
+            matchedAlias = (aNorm !== dispNorm) ? a : null;
+          }
+        }
+      }
+      if (bestScore > 0) {
+        scored.push({ meta: c, matchedAlias: matchedAlias, score: bestScore });
+      }
+    }
+    scored.sort(function (a, b) {
+      if (b.score !== a.score) return b.score - a.score;
+      return _getCountryDisplayName(a.meta).localeCompare(_getCountryDisplayName(b.meta));
+    });
+    return scored;
+  }
+
+  function _detectClientFallbackCountry() {
+    try {
+      var tz = (Intl && Intl.DateTimeFormat) ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
+      if (tz) {
+        if (BRAZIL_TIMEZONES.has(tz)) return { iso2: 'BR', country: 'BRA', supported: true, source: 'timezone' };
+        if (TZ_TO_ISO2[tz]) {
+          var iso2 = TZ_TO_ISO2[tz];
+          var meta = _countriesByIso2[iso2];
+          return { iso2: iso2, country: meta ? meta.code : null, supported: !!meta, source: 'timezone' };
+        }
+        if (tz.indexOf('America/Argentina/') === 0) return { iso2: 'AR', country: 'ARG', supported: true, source: 'timezone' };
+        if (tz.indexOf('Australia/') === 0) return { iso2: 'AU', country: 'AUS', supported: true, source: 'timezone' };
+      }
+    } catch (_) { /* ignore */ }
+    try {
+      var nav = String(navigator.language || navigator.userLanguage || '');
+      var parts = nav.split('-');
+      if (parts.length >= 2) {
+        var region = parts[parts.length - 1].toUpperCase();
+        if (region === 'BR') return { iso2: 'BR', country: 'BRA', supported: true, source: 'locale' };
+        if (/^[A-Z]{2}$/.test(region)) {
+          var m2 = _countriesByIso2[region];
+          return { iso2: region, country: m2 ? m2.code : null, supported: !!m2, source: 'locale' };
+        }
+      }
+    } catch (_) { /* ignore */ }
+    return { iso2: 'BR', country: 'BRA', supported: true, source: 'default' };
+  }
+
+  function _detectCountryForLatLng(lat, lng) {
+    if (_isInsideBrazil(lat, lng)) {
+      var uf = _detectUfForLatLng(lat, lng);
+      if (uf) return { code: 'BRA', uf: uf };
+    }
+    var best = null;
+    var bestArea = Infinity;
+    for (var i = 0; i < _countriesMeta.length; i++) {
+      var c = _countriesMeta[i];
+      if (!c.bounds || c.code === 'BRA') continue;
+      var b = c.bounds;
+      if (lat < b.south || lat > b.north) continue;
+      var inLng = b.west <= b.east
+        ? (lng >= b.west && lng <= b.east)
+        : (lng >= b.west || lng <= b.east);
+      if (!inLng) continue;
+      var lngSpan = b.west <= b.east ? (b.east - b.west) : (360 - b.west + b.east);
+      var area = (b.north - b.south) * lngSpan;
+      if (area < bestArea) {
+        bestArea = area;
+        best = c;
+      }
+    }
+    return best ? { code: best.code, uf: null } : null;
+  }
 
   function _formatArea(ha) {
     var n = Number(ha) || 0;
@@ -2012,14 +2278,139 @@ window.LeucenaApp = (function () {
     });
   }
 
+  function _renderWorldStats() {
+    var section = document.getElementById('sidebar-brazil-stats');
+    var listEl = document.getElementById('brazil-state-list');
+    if (!section || !listEl) return;
+
+    var t = (typeof LeucenaI18n !== 'undefined') ? LeucenaI18n.t : function (k) { return k; };
+    var stats = _worldStats || {};
+    var entries = _countriesMeta.map(function (meta) {
+      var s = stats[meta.code] || {};
+      return {
+        code: meta.code,
+        name: _getCountryDisplayName(meta),
+        area: s.polygonAreaHa || 0,
+        polys: s.polygonCount || 0,
+        cells: s.cells || meta.parts || 0,
+        finished: s.finished || 0,
+        mapping: s.mapping || 0,
+        points: s.pointsRegistered || 0,
+        pct: s.pct || 0,
+        pctFinished: s.pctFinished || 0
+      };
+    });
+
+    var totals = _worldTotals ? {
+      area: Number(_worldTotals.polygon_area_ha) || 0,
+      polys: Number(_worldTotals.polygon_count) || 0,
+      countries: _countriesMeta.length || Number(_worldTotals.country_count) || 0,
+      finished: Number(_worldTotals.finished_count) || 0,
+      cells: Number(_worldTotals.cell_count) || 0
+    } : { area: 0, polys: 0, countries: _countriesMeta.length, finished: 0, cells: 0 };
+
+    var areaEl = document.getElementById('brazil-total-area');
+    var polysEl = document.getElementById('brazil-total-polys');
+    var cellsEl = document.getElementById('brazil-total-cells');
+    var finishedEl = document.getElementById('brazil-total-finished');
+    if (areaEl) areaEl.textContent = _formatArea(totals.area);
+    if (polysEl) polysEl.textContent = totals.polys.toLocaleString('pt-BR');
+    if (cellsEl) cellsEl.textContent = totals.countries.toLocaleString('pt-BR');
+    if (finishedEl) {
+      var pct = totals.cells > 0 ? Math.round((totals.finished / totals.cells) * 100) : 0;
+      finishedEl.textContent = totals.finished.toLocaleString('pt-BR') + ' (' + pct + '%)';
+    }
+
+    var key = _brazilStatsSort;
+    entries.sort(function (a, b) {
+      if (key === 'name') return a.name.localeCompare(b.name);
+      var av, bv;
+      if (key === 'polys') { av = a.polys; bv = b.polys; }
+      else if (key === 'pct') { av = a.pctFinished; bv = b.pctFinished; }
+      else if (key === 'points') { av = a.points; bv = b.points; }
+      else { av = a.area; bv = b.area; }
+      if (bv === av) return a.name.localeCompare(b.name);
+      return bv - av;
+    });
+
+    var html = entries.map(function (e) {
+      var pctClamped = Math.max(0, Math.min(100, Math.round(e.pctFinished)));
+      var areaTxt = _formatArea(e.area);
+      var polysTxt = _formatCount(e.polys) + ' ' + (e.polys === 1 ? t('map.unitMask') : t('map.unitMasks'));
+      var title = t('sidebar.brazilStateRowTitle').replace('{name}', e.name);
+      var progressHtml = e.polys > 0
+        ? '<div class="brazil-state-progress"><div class="brazil-state-progress-fill" style="width:' + pctClamped + '%"></div></div>'
+        : '';
+      return '<button type="button" class="brazil-state-row" data-country="' + e.code + '" '
+        + 'role="listitem" title="' + title + '" aria-label="' + title + '">'
+        + '<span class="brazil-state-uf">' + e.code + '</span>'
+        + '<span class="brazil-state-name">' + e.name + '</span>'
+        + '<span class="brazil-state-meta">'
+          + '<span class="brazil-state-area">' + areaTxt + '</span>'
+          + '<span class="brazil-state-polys">' + polysTxt + '</span>'
+        + '</span>'
+        + progressHtml
+        + '</button>';
+    }).join('');
+    listEl.innerHTML = html;
+
+    listEl.querySelectorAll('.brazil-state-row[data-country]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var code = btn.getAttribute('data-country');
+        if (code === 'BRA') showBrazilOverview();
+        else if (code) selectCountry(code);
+      });
+    });
+  }
+
+  function syncOverviewSidebarMode(mode) {
+    if (!mode) return;
+    _overviewMode = mode;
+    var t = (typeof LeucenaI18n !== 'undefined') ? LeucenaI18n.t : function (k) { return k; };
+    var promptText = document.querySelector('#sidebar-brazil-prompt .brazil-prompt-text');
+    var heading = document.querySelector('#sidebar-brazil-stats h3');
+    var cellsLabel = document.querySelector('#sidebar-brazil-stats .brazil-stat:nth-child(3) .brazil-stat-label');
+    if (mode === 'world') {
+      if (promptText) promptText.textContent = t('sidebar.chooseCountry');
+      if (heading) heading.textContent = t('sidebar.worldOverviewTitle');
+      if (cellsLabel) cellsLabel.textContent = t('sidebar.worldTotalCountries');
+      _renderWorldStats();
+    } else {
+      if (promptText) promptText.textContent = t('sidebar.chooseState');
+      if (heading) heading.textContent = t('sidebar.brazilOverviewTitle');
+      if (cellsLabel) cellsLabel.textContent = t('sidebar.brazilTotalCells');
+      _renderBrazilStats();
+    }
+  }
+
   function _wireBrazilStatsSort() {
     var sel = document.getElementById('brazil-stats-sort-by');
     if (!sel || sel._wired) return;
     sel._wired = true;
     sel.addEventListener('change', function () {
       _brazilStatsSort = sel.value || 'area';
-      _renderBrazilStats();
+      if (_overviewMode === 'world') _renderWorldStats();
+      else _renderBrazilStats();
     });
+  }
+
+  function _setRegionPickerTab(tab) {
+    _regionPickerTab = tab === 'world' ? 'world' : 'brazil';
+    var tabBr = document.getElementById('region-tab-brazil');
+    var tabWo = document.getElementById('region-tab-world');
+    var panelBr = document.getElementById('region-picker-brazil-panel');
+    var panelWo = document.getElementById('region-picker-world-panel');
+    if (tabBr) {
+      tabBr.classList.toggle('active', _regionPickerTab === 'brazil');
+      tabBr.setAttribute('aria-selected', _regionPickerTab === 'brazil' ? 'true' : 'false');
+    }
+    if (tabWo) {
+      tabWo.classList.toggle('active', _regionPickerTab === 'world');
+      tabWo.setAttribute('aria-selected', _regionPickerTab === 'world' ? 'true' : 'false');
+    }
+    if (panelBr) panelBr.classList.toggle('hidden', _regionPickerTab !== 'brazil');
+    if (panelWo) panelWo.classList.toggle('hidden', _regionPickerTab !== 'world');
+    _highlightActiveCard();
   }
 
   function showRegionPicker() {
@@ -2027,8 +2418,15 @@ window.LeucenaApp = (function () {
     if (!modal) return;
     logEvent('region_picker_open');
     modal.classList.remove('hidden');
+    var isForeignOrWorld = _selectedUF === 'WORLD' || (_selectedUF && _selectedUF.length === 3 && _selectedUF !== 'BRA');
+    _setRegionPickerTab(isForeignOrWorld ? 'world' : 'brazil');
     var search = document.getElementById('region-picker-search');
-    if (search) { search.value = ''; _filterStateCards(''); search.focus(); }
+    if (search) {
+      search.value = '';
+      _filterStateCards('');
+      _renderCountriesGrid('');
+      search.focus();
+    }
     _highlightActiveCard();
   }
 
@@ -2039,22 +2437,36 @@ window.LeucenaApp = (function () {
         c.classList.toggle('active', c.dataset.uf === _selectedUF);
       });
     }
+    var cgrid = document.getElementById('region-picker-countries-grid');
+    if (cgrid) {
+      cgrid.querySelectorAll('.state-card[data-country]').forEach(function (c) {
+        var code = c.dataset.country;
+        var isActive = (code === 'BRA' && (!_selectedUF || UF_META[_selectedUF])) || (code === _selectedUF);
+        c.classList.toggle('active', isActive);
+      });
+    }
     var brazilBtn = document.getElementById('region-picker-brazil-btn');
     if (brazilBtn) {
       brazilBtn.classList.toggle('active', !_selectedUF);
     }
+    var worldBtn = document.getElementById('region-picker-world-btn');
+    if (worldBtn) {
+      worldBtn.classList.toggle('active', _selectedUF === 'WORLD');
+    }
   }
 
   function _filterStateCards(q) {
-    var lower = q.toLowerCase().trim();
+    var lower = _normalizeSearchText(q);
     var grid = document.getElementById('region-picker-grid');
-    if (!grid) return;
+    if (!grid) return 0;
+    var matches = 0;
     grid.querySelectorAll('.state-card').forEach(function (c) {
       var uf = c.dataset.uf;
       var meta = UF_META[uf];
       var match = !lower || uf.toLowerCase().indexOf(lower) !== -1 ||
-        (meta && meta.name.toLowerCase().indexOf(lower) !== -1);
+        (meta && _normalizeSearchText(meta.name).indexOf(lower) !== -1);
       c.classList.toggle('hidden-by-filter', !match);
+      if (match) matches++;
     });
     grid.querySelectorAll('.state-region-header').forEach(function (h) {
       var group = h.nextElementSibling;
@@ -2063,15 +2475,116 @@ window.LeucenaApp = (function () {
       h.style.display = anyVisible ? '' : 'none';
       group.style.display = anyVisible ? '' : 'none';
     });
+    return matches;
+  }
+
+  function _renderCountriesGrid(q) {
+    var grid = document.getElementById('region-picker-countries-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    var t = (typeof LeucenaI18n !== 'undefined') ? LeucenaI18n.t : function (k) { return k; };
+    var hasQuery = !!String(q || '').trim();
+    var hits = _searchCountries(q);
+    if (hits.length === 0) {
+      grid.innerHTML = '<div class="region-picker-empty">' + t('regionPicker.noResults') + '</div>';
+      return;
+    }
+
+    function createCountryCard(item) {
+      var c = item.meta;
+      var card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'state-card';
+      card.dataset.country = c.code;
+      var dispName = _getCountryDisplayName(c);
+      var subText = '';
+      if (item.matchedAlias) {
+        subText = item.matchedAlias;
+      } else if (c.native && _normalizeSearchText(c.native) !== _normalizeSearchText(dispName)) {
+        subText = c.native;
+      } else {
+        var st = _worldStats[c.code];
+        var cnt = c.code === 'BRA' ? 27 : (c.parts || (st && st.cells) || 1);
+        subText = c.code === 'BRA'
+          ? ('27 UFs · 5.360 ' + t('map.unitCells'))
+          : (cnt + ' ' + (cnt === 1 ? t('map.unitPolygon') : t('map.unitPolygons')));
+      }
+      card.innerHTML =
+        '<span class="country-card-code">' + c.code + '</span>' +
+        '<div class="state-card-info">' +
+          '<div class="state-card-name">' + dispName + '</div>' +
+          '<div class="country-card-native">' + subText + '</div>' +
+        '</div>';
+      card.addEventListener('click', function () {
+        if (c.code === 'BRA') showBrazilOverview();
+        else selectCountry(c.code);
+      });
+      return card;
+    }
+
+    if (hasQuery) {
+      var group = document.createElement('div');
+      group.className = 'state-region-group';
+      hits.slice(0, 60).forEach(function (item) {
+        group.appendChild(createCountryCard(item));
+      });
+      grid.appendChild(group);
+      _highlightActiveCard();
+      return;
+    }
+
+    var byCont = {};
+    CONTINENT_ORDER.forEach(function (k) { byCont[k] = []; });
+    hits.forEach(function (item) {
+      var k = item.meta.continent || 'asia_middle_east';
+      if (!byCont[k]) byCont[k] = [];
+      byCont[k].push(item);
+    });
+    CONTINENT_ORDER.forEach(function (cont) {
+      var list = byCont[cont];
+      if (!list || list.length === 0) return;
+      list.sort(function (a, b) {
+        if (a.meta.code === 'BRA') return -1;
+        if (b.meta.code === 'BRA') return 1;
+        return _getCountryDisplayName(a.meta).localeCompare(_getCountryDisplayName(b.meta));
+      });
+      var header = document.createElement('div');
+      header.className = 'state-region-header';
+      header.textContent = t('regionPicker.continent.' + cont);
+      grid.appendChild(header);
+      var group = document.createElement('div');
+      group.className = 'state-region-group';
+      list.forEach(function (item) {
+        group.appendChild(createCountryCard(item));
+      });
+      grid.appendChild(group);
+    });
+    _highlightActiveCard();
+  }
+
+  function _updateRegionChipLabel() {
+    var label = document.getElementById('region-chip-label');
+    if (!label) return;
+    if (!_selectedUF) {
+      label.textContent = 'Brasil';
+    } else if (_selectedUF === 'WORLD') {
+      label.textContent = (typeof LeucenaI18n !== 'undefined') ? LeucenaI18n.t('regionPicker.worldChip') : 'Mundo';
+    } else if (UF_META[_selectedUF]) {
+      label.textContent = _selectedUF;
+    } else if (_countriesByCode[_selectedUF]) {
+      label.textContent = _getCountryDisplayName(_countriesByCode[_selectedUF]);
+    } else {
+      label.textContent = _selectedUF;
+    }
   }
 
   function selectState(uf) {
     var prevState = _selectedUF;
     _selectedUF = uf;
-    localStorage.setItem('leucena_selected_state', uf);
-    var label = document.getElementById('region-chip-label');
-    if (label) label.textContent = uf;
+    _savePersistedRegion(uf);
+    _updateRegionChipLabel();
     closeRegionPicker();
+    closeWorldWelcomeModal();
     logEvent('state_select', null, null, { state: uf, from: prevState || 'brazil' });
     if (typeof LeucenaCollab !== 'undefined' && LeucenaCollab.notifyLocationState) {
       LeucenaCollab.notifyLocationState(uf);
@@ -2082,13 +2595,40 @@ window.LeucenaApp = (function () {
     }
   }
 
+  function selectCountry(code) {
+    if (!code) return;
+    var upper = String(code).trim().toUpperCase();
+    if (upper === 'BRA' || upper === 'BR') {
+      showBrazilOverview();
+      return;
+    }
+    if (upper === 'WORLD') {
+      showWorldOverview();
+      return;
+    }
+    var prevState = _selectedUF;
+    _selectedUF = upper;
+    _savePersistedRegion(upper);
+    _updateRegionChipLabel();
+    closeRegionPicker();
+    closeWorldWelcomeModal();
+    logEvent('country_select', null, null, { country: upper, from: prevState || 'brazil' });
+    if (typeof LeucenaCollab !== 'undefined' && LeucenaCollab.notifyLocationState) {
+      LeucenaCollab.notifyLocationState(upper);
+    }
+    _clearSelectionForRegionNav();
+    if (typeof LeucenaMap !== 'undefined' && LeucenaMap.loadStateGrid) {
+      LeucenaMap.loadStateGrid(upper);
+    }
+  }
+
   function showBrazilOverview() {
     var prevState = _selectedUF;
     _selectedUF = null;
-    localStorage.removeItem('leucena_selected_state');
-    var label = document.getElementById('region-chip-label');
-    if (label) label.textContent = 'Brasil';
+    _savePersistedRegion('BR');
+    _updateRegionChipLabel();
     closeRegionPicker();
+    closeWorldWelcomeModal();
     logEvent('brazil_overview', null, null, { from: prevState || 'brazil' });
     if (typeof LeucenaCollab !== 'undefined' && LeucenaCollab.notifyLocationState) {
       LeucenaCollab.notifyLocationState('BR');
@@ -2099,9 +2639,104 @@ window.LeucenaApp = (function () {
     }
   }
 
+  function showWorldOverview() {
+    var prevState = _selectedUF;
+    _selectedUF = 'WORLD';
+    _savePersistedRegion('WORLD');
+    _updateRegionChipLabel();
+    closeRegionPicker();
+    closeWorldWelcomeModal();
+    logEvent('world_overview', null, null, { from: prevState || 'brazil' });
+    if (typeof LeucenaCollab !== 'undefined' && LeucenaCollab.notifyLocationState) {
+      LeucenaCollab.notifyLocationState('WORLD');
+    }
+    _clearSelectionForRegionNav();
+    if (typeof LeucenaMap !== 'undefined' && LeucenaMap.loadStateGrid) {
+      LeucenaMap.loadStateGrid('WORLD');
+    }
+  }
+
   function selectStateFromMap(uf) {
     if (!uf || !UF_META[uf]) return;
     selectState(uf);
+  }
+
+  function selectCountryFromMap(code) {
+    if (!code) return;
+    if (code === 'BRA') showBrazilOverview();
+    else selectCountry(code);
+  }
+
+  function _renderWorldWelcomeSearch(query) {
+    var list = document.getElementById('world-welcome-results');
+    if (!list) return;
+    var q = String(query || '').trim();
+    var hits = _searchCountries(q);
+    var t = (typeof LeucenaI18n !== 'undefined') ? LeucenaI18n.t : function (k) { return k; };
+    if (hits.length === 0) {
+      list.innerHTML = '<div class="region-picker-empty">' + t('regionPicker.noResults') + '</div>';
+      return;
+    }
+    // Without a query, show a curated set of top countries starting with Brazil; with a query show top 30 matches
+    var toShow = q ? hits.slice(0, 30) : hits.filter(function (h) {
+      return ['BRA', 'USA', 'MEX', 'COL', 'PER', 'ARG', 'IND', 'AUS', 'IDN', 'PHL', 'ZAF', 'ESP', 'PRT'].indexOf(h.meta.code) !== -1;
+    }).sort(function (a, b) {
+      if (a.meta.code === 'BRA') return -1;
+      if (b.meta.code === 'BRA') return 1;
+      return _getCountryDisplayName(a.meta).localeCompare(_getCountryDisplayName(b.meta));
+    });
+    list.innerHTML = '';
+    toShow.forEach(function (item) {
+      var c = item.meta;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'world-welcome-result-row';
+      var disp = _getCountryDisplayName(c);
+      var sub = item.matchedAlias || (c.native && _normalizeSearchText(c.native) !== _normalizeSearchText(disp) ? c.native : '');
+      btn.innerHTML =
+        '<span class="country-card-code">' + c.code + '</span>' +
+        '<span class="world-welcome-result-name">' + disp + '</span>' +
+        (sub ? '<span class="world-welcome-result-sub">' + sub + '</span>' : '');
+      btn.addEventListener('click', function () {
+        if (c.code === 'BRA') showBrazilOverview();
+        else selectCountry(c.code);
+      });
+      list.appendChild(btn);
+    });
+  }
+
+  function showWorldWelcomeModal(geoInfo) {
+    var modal = document.getElementById('world-welcome-modal');
+    if (!modal) return;
+    var t = (typeof LeucenaI18n !== 'undefined') ? LeucenaI18n.t : function (k) { return k; };
+    var myBtn = document.getElementById('world-welcome-my-country-btn');
+    var myCodeEl = document.getElementById('world-welcome-my-country-code');
+    var myLabelEl = document.getElementById('world-welcome-my-country-label');
+    var subEl = document.getElementById('world-welcome-subtitle');
+
+    var detectedMeta = (geoInfo && geoInfo.country && _countriesByCode[geoInfo.country]) ? _countriesByCode[geoInfo.country] : null;
+    if (detectedMeta && myBtn) {
+      myBtn.classList.remove('hidden');
+      if (myCodeEl) myCodeEl.textContent = detectedMeta.code;
+      if (myLabelEl) myLabelEl.textContent = t('worldWelcome.accessCountry', _getCountryDisplayName(detectedMeta));
+      myBtn.onclick = function () { selectCountry(detectedMeta.code); };
+      if (subEl) subEl.textContent = t('worldWelcome.subtitle');
+    } else if (myBtn) {
+      myBtn.classList.add('hidden');
+      if (subEl) subEl.textContent = t('worldWelcome.subtitleUnsupported');
+    }
+
+    var search = document.getElementById('world-welcome-search');
+    if (search) {
+      search.value = '';
+      _renderWorldWelcomeSearch('');
+    }
+    modal.classList.remove('hidden');
+  }
+
+  function closeWorldWelcomeModal() {
+    var modal = document.getElementById('world-welcome-modal');
+    if (modal) modal.classList.add('hidden');
   }
 
   var BRAZIL_BBOX = { minLat: -33.75, maxLat: 5.27, minLng: -73.99, maxLng: -34.79 };
@@ -2141,22 +2776,20 @@ window.LeucenaApp = (function () {
         if (btn) btn.classList.remove('loading');
         var lat = pos.coords.latitude;
         var lng = pos.coords.longitude;
-        if (!_isInsideBrazil(lat, lng)) {
-          showBrazilOverview();
-          showToast(LeucenaI18n.t('map.geoPickerOutsideBrazil'), 'warning');
-          return;
-        }
-        var detectedUf = _detectUfForLatLng(lat, lng);
-        if (detectedUf) {
+        var detected = _detectCountryForLatLng(lat, lng);
+        if (detected && detected.code === 'BRA' && detected.uf) {
           if (typeof LeucenaCollab !== 'undefined' && LeucenaCollab.notifyLocationState) {
-            LeucenaCollab.notifyLocationState(detectedUf);
+            LeucenaCollab.notifyLocationState(detected.uf);
           }
-          selectState(detectedUf);
-          var name = UF_META[detectedUf] ? UF_META[detectedUf].name : detectedUf;
+          selectState(detected.uf);
+          var name = UF_META[detected.uf] ? UF_META[detected.uf].name : detected.uf;
           showToast(LeucenaI18n.t('map.geoStateDetected', name), 'success');
+        } else if (detected && detected.code && _countriesByCode[detected.code]) {
+          selectCountry(detected.code);
+          showToast(LeucenaI18n.t('map.geoCountryDetected', _getCountryDisplayName(_countriesByCode[detected.code])), 'success');
         } else {
-          showBrazilOverview();
-          showToast(LeucenaI18n.t('map.geoPickerOutsideBrazil'), 'warning');
+          showWorldOverview();
+          showToast(LeucenaI18n.t('map.geoOutsideSupported'), 'warning');
         }
       },
       function (err) {
@@ -2211,30 +2844,56 @@ window.LeucenaApp = (function () {
   }
 
   async function setupRegionPicker() {
+    var simCountry = _consumeSimCountryParam();
     var fromUrl = _consumeRegionQueryParam();
     if (fromUrl) {
-      localStorage.setItem('leucena_selected_state', fromUrl);
+      _savePersistedRegion(fromUrl);
     }
 
-    var saved = localStorage.getItem('leucena_selected_state');
-    if (saved && UF_META[saved]) {
+    var saved = simCountry ? null : _readPersistedRegion();
+    var isFirstVisit = !saved && !fromUrl;
+
+    if (saved === 'WORLD') {
+      _selectedUF = 'WORLD';
+      _pendingMapInit = 'WORLD';
+    } else if (saved && UF_META[saved]) {
       _selectedUF = saved;
       _pendingMapInit = saved;
-      var labelEarly = document.getElementById('region-chip-label');
-      if (labelEarly) labelEarly.textContent = saved;
+    } else if (saved && /^[A-Z]{3}$/.test(saved) && saved !== 'BRA') {
+      _selectedUF = saved;
+      _pendingMapInit = saved;
     } else {
       _selectedUF = null;
       _pendingMapInit = null;
-      var labelDef = document.getElementById('region-chip-label');
-      if (labelDef) labelDef.textContent = 'Brasil';
+    }
+    _updateRegionChipLabel();
+
+    var geoUrl = simCountry ? ('/api/geo?sim_country=' + encodeURIComponent(simCountry)) : '/api/geo';
+    var results = await Promise.allSettled([
+      fetch('/api/states').then(function (r) { return r.json(); }),
+      fetch('/data/countries-meta.json').then(function (r) { return r.json(); }),
+      fetch('/api/countries').then(function (r) { return r.json(); }),
+      isFirstVisit ? fetch(geoUrl).then(function (r) { return r.json(); }) : Promise.resolve(null)
+    ]);
+
+    // 1. Countries metadata
+    if (results[1].status === 'fulfilled' && Array.isArray(results[1].value)) {
+      _countriesMeta = results[1].value;
+      _countriesByCode = {};
+      _countriesByIso2 = {};
+      _countriesMeta.forEach(function (c) {
+        _countriesByCode[c.code] = c;
+        if (c.iso2) _countriesByIso2[c.iso2.toUpperCase()] = c;
+      });
+      if (typeof LeucenaMap !== 'undefined' && LeucenaMap.setCountriesMeta) {
+        LeucenaMap.setCountriesMeta(_countriesMeta);
+      }
+      _updateRegionChipLabel();
     }
 
-    try {
-      var res = await fetch('/api/states');
-      var payload = await res.json();
-      // Backwards-compat: older builds returned a bare array; current builds
-      // return { states: [...], totals: {...} } so the sidebar can show a
-      // de-duplicated Brazil-wide total without summing border cells twice.
+    // 2. Brazil states stats (unchanged)
+    if (results[0].status === 'fulfilled' && results[0].value) {
+      var payload = results[0].value;
       var rows = Array.isArray(payload) ? payload : (payload && payload.states) || [];
       _brazilTotals = (payload && payload.totals) || null;
       var mapStats = {};
@@ -2265,12 +2924,50 @@ window.LeucenaApp = (function () {
         LeucenaMap.setStateStats(mapStats);
       }
       _brazilStats = mapStats;
-      _renderBrazilStats();
-    } catch (e) {
+    } else {
       for (var uf in UF_META) _stateCounts[uf] = 0;
     }
-    _buildStateGrid(_stateCounts);
 
+    // 3. World countries stats
+    if (results[2].status === 'fulfilled' && results[2].value) {
+      var cPayload = results[2].value;
+      var cRows = (cPayload && cPayload.countries) || [];
+      _worldTotals = (cPayload && cPayload.totals) || null;
+      var cStats = {};
+      cRows.forEach(function (r) {
+        var total = r.cell_count || 0;
+        var finished = r.finished_count || 0;
+        var mapping = r.mapping_count || 0;
+        var tomap = r.tomap_count || 0;
+        var nopoints = total - finished - mapping - tomap;
+        var relevant = total - nopoints;
+        var denom = relevant > 0 ? relevant : 1;
+        cStats[r.country] = {
+          cells: total,
+          finished: finished,
+          mapping: mapping,
+          tomap: tomap,
+          pointsRegistered: r.points_registered != null ? Number(r.points_registered) : 0,
+          polygonCount: r.polygon_count != null ? Number(r.polygon_count) : 0,
+          polygonAreaHa: r.polygon_area_ha != null ? Number(r.polygon_area_ha) : 0,
+          pctFinished: relevant > 0 ? (finished / denom) * 100 : 0,
+          pctMapping: relevant > 0 ? (mapping / denom) * 100 : 0,
+          pctTomap: relevant > 0 ? (tomap / denom) * 100 : 0,
+          pct: relevant > 0 ? ((finished + mapping) / denom) * 100 : 0
+        };
+      });
+      _worldStats = cStats;
+      if (typeof LeucenaMap !== 'undefined' && LeucenaMap.setCountryStats) {
+        LeucenaMap.setCountryStats(cStats);
+      }
+    }
+
+    if (_overviewMode === 'world') _renderWorldStats();
+    else _renderBrazilStats();
+    _buildStateGrid(_stateCounts);
+    _renderCountriesGrid('');
+
+    // Wire Region Picker modal events
     var modal = document.getElementById('region-picker-modal');
     if (modal) {
       modal.addEventListener('click', function (e) {
@@ -2278,39 +2975,616 @@ window.LeucenaApp = (function () {
       });
     }
     var closeBtn = document.getElementById('region-picker-close-btn');
-    if (closeBtn) {
-      closeBtn.addEventListener('click', closeRegionPicker);
-    }
+    if (closeBtn) closeBtn.addEventListener('click', closeRegionPicker);
+
+    var tabBr = document.getElementById('region-tab-brazil');
+    var tabWo = document.getElementById('region-tab-world');
+    if (tabBr) tabBr.addEventListener('click', function () {
+      _setRegionPickerTab('brazil');
+      var s = document.getElementById('region-picker-search');
+      if (s) _filterStateCards(s.value);
+    });
+    if (tabWo) tabWo.addEventListener('click', function () {
+      _setRegionPickerTab('world');
+      var s = document.getElementById('region-picker-search');
+      if (s) _renderCountriesGrid(s.value);
+    });
+
     var search = document.getElementById('region-picker-search');
     if (search) {
-      search.addEventListener('input', function () { _filterStateCards(search.value); });
+      search.addEventListener('input', function () {
+        var val = search.value;
+        if (_regionPickerTab === 'brazil') {
+          var brMatches = _filterStateCards(val);
+          if (val.trim().length >= 2 && brMatches === 0) {
+            var worldMatches = _searchCountries(val);
+            if (worldMatches.length > 0) {
+              _setRegionPickerTab('world');
+              _renderCountriesGrid(val);
+            }
+          }
+        } else {
+          _renderCountriesGrid(val);
+        }
+      });
     }
     var geoBtn = document.getElementById('region-picker-geo-btn');
-    if (geoBtn) {
-      geoBtn.addEventListener('click', _geolocateToState);
-    }
+    if (geoBtn) geoBtn.addEventListener('click', _geolocateToState);
+
     var brazilBtn = document.getElementById('region-picker-brazil-btn');
-    if (brazilBtn) {
-      brazilBtn.addEventListener('click', function () { showBrazilOverview(); });
-    }
+    if (brazilBtn) brazilBtn.addEventListener('click', function () { showBrazilOverview(); });
+
+    var worldBtn = document.getElementById('region-picker-world-btn');
+    if (worldBtn) worldBtn.addEventListener('click', function () { showWorldOverview(); });
+
     var chip = document.getElementById('region-chip');
-    if (chip) {
-      chip.addEventListener('click', showRegionPicker);
-    }
+    if (chip) chip.addEventListener('click', showRegionPicker);
 
     var sidebarChooseBtn = document.getElementById('sidebar-choose-state-btn');
-    if (sidebarChooseBtn) {
-      sidebarChooseBtn.addEventListener('click', showRegionPicker);
+    if (sidebarChooseBtn) sidebarChooseBtn.addEventListener('click', showRegionPicker);
+
+    // Wire First-Time Foreign Visitor Welcome modal events
+    var wwModal = document.getElementById('world-welcome-modal');
+    if (wwModal) {
+      wwModal.addEventListener('click', function (e) {
+        if (e.target === wwModal) closeWorldWelcomeModal();
+      });
+    }
+    var wwClose = document.getElementById('world-welcome-close-btn');
+    if (wwClose) wwClose.addEventListener('click', closeWorldWelcomeModal);
+    var wwWorldBtn = document.getElementById('world-welcome-world-btn');
+    if (wwWorldBtn) wwWorldBtn.addEventListener('click', function () { showWorldOverview(); });
+    var wwSearch = document.getElementById('world-welcome-search');
+    if (wwSearch) {
+      wwSearch.addEventListener('input', function () { _renderWorldWelcomeSearch(wwSearch.value); });
     }
 
     _wireBrazilStatsSort();
-
     _regionPickerReady = true;
+
+    // 4. First-time visitor routing:
+    // Accessing from Brazil -> go straight to Brasil (unchanged).
+    // Accessing from outside Brazil -> show choice of their country or Whole World + multilingual search!
+    if (isFirstVisit) {
+      var geo = (results[3].status === 'fulfilled' && results[3].value && results[3].value.source !== 'none')
+        ? results[3].value
+        : _detectClientFallbackCountry();
+      if (geo && geo.country !== 'BRA' && geo.iso2 !== 'BR') {
+        showWorldWelcomeModal(geo);
+      }
+    }
   }
 
   function closeRegionPicker() {
     var modal = document.getElementById('region-picker-modal');
     if (modal) modal.classList.add('hidden');
+  }
+
+  // ── Google Maps City Searcher (AutocompleteService + Geocoder fallback) ──
+
+  function setupCitySearch() {
+    var wrap = document.getElementById('city-search-wrap');
+    var mobileBtn = document.getElementById('city-search-mobile-btn');
+    var input = document.getElementById('city-search-input');
+    var clearBtn = document.getElementById('city-search-clear');
+    var resultsEl = document.getElementById('city-search-results');
+    if (!wrap || !input || !resultsEl) return;
+
+    var autocompleteService = null;
+    var placesService = null;
+    var geocoder = null;
+    var debounceTimer = null;
+    var activeIdx = -1;
+    var currentItems = [];
+    var placesDenied = false;
+    var newPlacesDenied = false;
+    var geocoderDenied = false;
+    var requestSeq = 0;
+
+    function ensureServices() {
+      if (typeof google === 'undefined' || !google.maps) return false;
+      if (!geocoder && google.maps.Geocoder) geocoder = new google.maps.Geocoder();
+      if (!placesDenied && google.maps.places) {
+        if (!autocompleteService && google.maps.places.AutocompleteService) {
+          autocompleteService = new google.maps.places.AutocompleteService();
+        }
+        if (!placesService && google.maps.places.PlacesService && typeof LeucenaMap !== 'undefined' && LeucenaMap.getMap()) {
+          placesService = new google.maps.places.PlacesService(LeucenaMap.getMap());
+        }
+      }
+      return true;
+    }
+
+    function closeDropdown() {
+      resultsEl.classList.add('hidden');
+      resultsEl.innerHTML = '';
+      currentItems = [];
+      activeIdx = -1;
+    }
+
+    function closeMobileSearch() {
+      wrap.classList.remove('mobile-open');
+      if (mobileBtn) mobileBtn.setAttribute('aria-expanded', 'false');
+      closeDropdown();
+    }
+
+    if (mobileBtn) {
+      mobileBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var opening = !wrap.classList.contains('mobile-open');
+        wrap.classList.toggle('mobile-open', opening);
+        mobileBtn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        if (opening) {
+          setTimeout(function () { input.focus(); }, 40);
+        } else {
+          closeDropdown();
+        }
+      });
+    }
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        input.value = '';
+        clearBtn.classList.add('hidden');
+        closeDropdown();
+        input.focus();
+      });
+    }
+
+    document.addEventListener('click', function (e) {
+      if (!wrap.contains(e.target)) {
+        closeDropdown();
+        if (wrap.classList.contains('mobile-open')) closeMobileSearch();
+      }
+    });
+
+    function extractCountryIso2(addressComponents) {
+      if (!Array.isArray(addressComponents)) return null;
+      for (var i = 0; i < addressComponents.length; i++) {
+        var ac = addressComponents[i];
+        if (ac.types && ac.types.indexOf('country') !== -1 && ac.short_name) {
+          return String(ac.short_name).toUpperCase();
+        }
+      }
+      return null;
+    }
+
+    async function navigateToCityGeometry(viewport, location, addressComponents, label) {
+      closeDropdown();
+      closeMobileSearch();
+      if (!location && !viewport) return;
+      var lat = location ? location.lat() : viewport.getCenter().lat();
+      var lng = location ? location.lng() : viewport.getCenter().lng();
+      var latLngObj = new google.maps.LatLng(lat, lng);
+
+      if (isEditing()) {
+        if (typeof LeucenaMap !== 'undefined' && LeucenaMap.isLatLngInsideEditBounds && !LeucenaMap.isLatLngInsideEditBounds(latLngObj)) {
+          showToast(LeucenaI18n.t('citySearch.outsideLocked'), 'warning');
+          return;
+        }
+        LeucenaMap.zoomToCityViewport(viewport, latLngObj);
+        return;
+      }
+
+      var curState = (typeof LeucenaMap !== 'undefined' && LeucenaMap.getCurrentState) ? LeucenaMap.getCurrentState() : null;
+      var iso2 = extractCountryIso2(addressComponents);
+      var targetRegion = null;
+      var targetLabel = label || '';
+
+      if (iso2 === 'BR' || (!iso2 && _isInsideBrazil(lat, lng))) {
+        var uf = _detectUfForLatLng(lat, lng);
+        if (uf && curState !== uf) {
+          targetRegion = uf;
+          targetLabel = (UF_META[uf] && UF_META[uf].name) || uf;
+        }
+      } else if (iso2 && _countriesByIso2[iso2]) {
+        var cMeta = _countriesByIso2[iso2];
+        if (curState !== cMeta.code) {
+          targetRegion = cMeta.code;
+          targetLabel = _getCountryDisplayName(cMeta);
+        }
+      } else {
+        var det = _detectCountryForLatLng(lat, lng);
+        if (det && det.uf && curState !== det.uf) {
+          targetRegion = det.uf;
+          targetLabel = (UF_META[det.uf] && UF_META[det.uf].name) || det.uf;
+        } else if (det && det.code && det.code !== 'BRA' && curState !== det.code) {
+          targetRegion = det.code;
+          targetLabel = _getCountryDisplayName(_countriesByCode[det.code]);
+        }
+      }
+
+      if (targetRegion) {
+        showToast(LeucenaI18n.t('citySearch.switchedRegion', targetLabel), 'info', 2500);
+        var gMap = LeucenaMap.getMap();
+        if (UF_META[targetRegion]) selectState(targetRegion);
+        else selectCountry(targetRegion);
+        if (gMap) {
+          await new Promise(function (resolve) {
+            var done = false;
+            var timer = setTimeout(function () { if (!done) { done = true; resolve(); } }, 2200);
+            google.maps.event.addListenerOnce(gMap, 'idle', function () {
+              if (!done) { done = true; clearTimeout(timer); resolve(); }
+            });
+          });
+        }
+      }
+
+      LeucenaMap.zoomToCityViewport(viewport, latLngObj);
+      logEvent('city_search_select', null, null, { label: label, lat: lat, lng: lng, switchedTo: targetRegion });
+    }
+
+    function selectItem(item) {
+      if (!item) return;
+      input.value = item.main + (item.sec ? ', ' + item.sec : '');
+      if (clearBtn) clearBtn.classList.remove('hidden');
+
+      if (item.placePrediction && typeof item.placePrediction.toPlace === 'function') {
+        var placeObj = item.placePrediction.toPlace();
+        placeObj.fetchFields({ fields: ['location', 'viewport', 'addressComponents', 'displayName'] })
+          .then(function () {
+            var comps = Array.isArray(placeObj.addressComponents)
+              ? placeObj.addressComponents.map(function (c) {
+                  return { types: c.types || [], short_name: c.shortText || c.short_name || '' };
+                })
+              : null;
+            navigateToCityGeometry(placeObj.viewport || null, placeObj.location || null, comps, placeObj.displayName || item.main);
+          })
+          .catch(function () {
+            runServerCitySearch(item.description || item.main, ++requestSeq, true);
+          });
+        return;
+      }
+
+      if (typeof item.lat === 'number' && typeof item.lng === 'number' && typeof google !== 'undefined' && google.maps) {
+        var loc = new google.maps.LatLng(item.lat, item.lng);
+        var vp = null;
+        if (item.viewport && typeof item.viewport.south === 'number') {
+          vp = new google.maps.LatLngBounds(
+            { lat: item.viewport.south, lng: item.viewport.west },
+            { lat: item.viewport.north, lng: item.viewport.east }
+          );
+        }
+        var comps = item.country_iso2 ? [{ types: ['country'], short_name: item.country_iso2 }] : null;
+        navigateToCityGeometry(vp, loc, comps, item.main);
+        return;
+      }
+
+      if (item.geometry) {
+        navigateToCityGeometry(item.geometry.viewport, item.geometry.location, item.address_components, item.main);
+        return;
+      }
+      if (item.place_id && ensureServices() && placesService) {
+        placesService.getDetails(
+          { placeId: item.place_id, fields: ['geometry', 'address_components', 'name'] },
+          function (place, status) {
+            if (status === google.maps.places.PlacesServiceStatus.OK && place && place.geometry) {
+              navigateToCityGeometry(place.geometry.viewport, place.geometry.location, place.address_components, place.name || item.main);
+            } else if (geocoder && !geocoderDenied) {
+              geocoder.geocode({ placeId: item.place_id }, function (res, st) {
+                if (st === 'OK' && res && res[0] && res[0].geometry) {
+                  navigateToCityGeometry(res[0].geometry.viewport, res[0].geometry.location, res[0].address_components, item.main);
+                } else {
+                  runServerCitySearch(item.description || item.main, ++requestSeq, true);
+                }
+              });
+            } else {
+              runServerCitySearch(item.description || item.main, ++requestSeq, true);
+            }
+          }
+        );
+      } else if (geocoder && !geocoderDenied) {
+        geocoder.geocode({ address: item.description || item.main }, function (res, st) {
+          if (st === 'OK' && res && res[0] && res[0].geometry) {
+            navigateToCityGeometry(res[0].geometry.viewport, res[0].geometry.location, res[0].address_components, item.main);
+          } else {
+            runServerCitySearch(item.description || item.main, ++requestSeq, true);
+          }
+        });
+      } else {
+        runServerCitySearch(item.description || item.main, ++requestSeq, true);
+      }
+    }
+
+    function renderItems(items) {
+      currentItems = items || [];
+      activeIdx = -1;
+      if (currentItems.length === 0) {
+        resultsEl.innerHTML = '<div class="city-search-empty">' + LeucenaI18n.t('citySearch.noResults') + '</div>';
+        resultsEl.classList.remove('hidden');
+        return;
+      }
+      resultsEl.innerHTML = '';
+      currentItems.forEach(function (item, idx) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'city-search-item';
+        btn.setAttribute('role', 'option');
+        btn.innerHTML =
+          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>' +
+          '<div class="city-search-item-text">' +
+            '<span class="city-search-item-main">' + escapeHtml(item.main) + '</span>' +
+            (item.sec ? '<span class="city-search-item-sec">' + escapeHtml(item.sec) + '</span>' : '') +
+          '</div>';
+        btn.addEventListener('mousedown', function (e) {
+          e.preventDefault();
+          selectItem(item);
+        });
+        resultsEl.appendChild(btn);
+      });
+      resultsEl.classList.remove('hidden');
+    }
+
+    function runBrowserFallbackSearch(query, seq, autoSelectFirst) {
+      var lang = (typeof LeucenaI18n !== 'undefined' && LeucenaI18n.getLang) ? LeucenaI18n.getLang() : 'en';
+      var photonLang = (lang === 'en' || lang === 'de' || lang === 'fr') ? lang : 'default';
+      var photonUrl = 'https://photon.komoot.io/api/?q=' + encodeURIComponent(query) + '&limit=8&lang=' + photonLang + '&layer=city&layer=locality&layer=district';
+      var gMap = (typeof LeucenaMap !== 'undefined' && LeucenaMap.getMap) ? LeucenaMap.getMap() : null;
+      if (gMap && gMap.getCenter && !LeucenaMap.isOverviewMode()) {
+        var c = gMap.getCenter();
+        if (c) photonUrl += '&lat=' + c.lat().toFixed(4) + '&lon=' + c.lng().toFixed(4);
+      }
+      fetch(photonUrl)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (seq !== requestSeq) return;
+          var list = [];
+          if (data && Array.isArray(data.features)) {
+            var seen = {};
+            data.features.forEach(function (f) {
+              var p = f.properties || {};
+              var coords = f.geometry && Array.isArray(f.geometry.coordinates) ? f.geometry.coordinates : null;
+              if (!coords || coords.length < 2) return;
+              var main = p.name || p.city || p.locality || query;
+              var secParts = [];
+              if (p.state && p.state !== main) secParts.push(p.state);
+              if (p.country && p.country !== main) secParts.push(p.country);
+              var sec = secParts.join(', ');
+              var key = main.toLowerCase() + '|' + sec.toLowerCase();
+              if (seen[key]) return;
+              seen[key] = true;
+              var vp = null;
+              if (Array.isArray(p.extent) && p.extent.length === 4) {
+                var w = Number(p.extent[0]), n = Number(p.extent[1]), e = Number(p.extent[2]), s = Number(p.extent[3]);
+                if (isFinite(w) && isFinite(n) && isFinite(e) && isFinite(s)) {
+                  vp = { south: Math.min(s, n), west: w, north: Math.max(s, n), east: e };
+                }
+              }
+              list.push({
+                main: main,
+                sec: sec,
+                description: sec ? (main + ', ' + sec) : main,
+                lat: Number(coords[1]),
+                lng: Number(coords[0]),
+                viewport: vp,
+                country_iso2: p.countrycode ? String(p.countrycode).toUpperCase() : null
+              });
+            });
+          }
+          if (list.length > 0) {
+            list = list.slice(0, 6);
+            if (autoSelectFirst) selectItem(list[0]);
+            else renderItems(list);
+            return;
+          }
+          // Secondary direct CORS fallback: Open-Meteo Geocoding API
+          var omUrl = 'https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(query) + '&count=6&language=' + encodeURIComponent(lang) + '&format=json';
+          return fetch(omUrl)
+            .then(function (r2) { return r2.ok ? r2.json() : null; })
+            .then(function (d2) {
+              if (seq !== requestSeq) return;
+              var omList = [];
+              if (d2 && Array.isArray(d2.results)) {
+                d2.results.forEach(function (r) {
+                  var main = r.name || query;
+                  var secParts = [];
+                  if (r.admin1 && r.admin1 !== main) secParts.push(r.admin1);
+                  if (r.country && r.country !== main) secParts.push(r.country);
+                  var sec = secParts.join(', ');
+                  omList.push({
+                    main: main,
+                    sec: sec,
+                    description: sec ? (main + ', ' + sec) : main,
+                    lat: Number(r.latitude),
+                    lng: Number(r.longitude),
+                    viewport: null,
+                    country_iso2: r.country_code ? String(r.country_code).toUpperCase() : null
+                  });
+                });
+              }
+              if (autoSelectFirst && omList.length > 0) selectItem(omList[0]);
+              else renderItems(omList);
+            });
+        })
+        .catch(function () {
+          if (seq !== requestSeq) return;
+          renderItems([]);
+        });
+    }
+
+    function runServerCitySearch(query, seq, autoSelectFirst) {
+      var lang = (typeof LeucenaI18n !== 'undefined' && LeucenaI18n.getLang) ? LeucenaI18n.getLang() : 'en';
+      var url = '/api/cities/search?q=' + encodeURIComponent(query) + '&lang=' + encodeURIComponent(lang);
+      var gMap = (typeof LeucenaMap !== 'undefined' && LeucenaMap.getMap) ? LeucenaMap.getMap() : null;
+      if (gMap && gMap.getCenter && !LeucenaMap.isOverviewMode()) {
+        var c = gMap.getCenter();
+        if (c) url += '&lat=' + c.lat().toFixed(4) + '&lng=' + c.lng().toFixed(4);
+      }
+      fetch(url)
+        .then(function (r) { return r.ok ? r.json() : { results: [] }; })
+        .then(function (data) {
+          if (seq !== requestSeq) return;
+          var list = (data && Array.isArray(data.results)) ? data.results : [];
+          if (list.length > 0) {
+            if (autoSelectFirst) selectItem(list[0]);
+            else renderItems(list);
+          } else {
+            runBrowserFallbackSearch(query, seq, autoSelectFirst);
+          }
+        })
+        .catch(function () {
+          if (seq !== requestSeq) return;
+          runBrowserFallbackSearch(query, seq, autoSelectFirst);
+        });
+    }
+
+    function runGeocodeSearch(query, seq) {
+      if (!geocoder || geocoderDenied) {
+        runServerCitySearch(query, seq, false);
+        return;
+      }
+      geocoder.geocode({ address: query }, function (results, status) {
+        if (seq !== requestSeq) return;
+        if (status === 'OK' && Array.isArray(results) && results.length > 0) {
+          var mapped = results.slice(0, 6).map(function (r) {
+            var parts = (r.formatted_address || '').split(',');
+            return {
+              main: (parts[0] || r.formatted_address || query).trim(),
+              sec: parts.slice(1).join(',').trim(),
+              description: r.formatted_address,
+              geometry: r.geometry,
+              address_components: r.address_components
+            };
+          });
+          renderItems(mapped);
+        } else {
+          if (status === 'REQUEST_DENIED' || status === 'OVER_QUERY_LIMIT') {
+            geocoderDenied = true;
+          }
+          runServerCitySearch(query, seq, false);
+        }
+      });
+    }
+
+    function queryCities(q) {
+      var trimmed = String(q || '').trim();
+      if (trimmed.length < 2) {
+        closeDropdown();
+        return;
+      }
+      var seq = ++requestSeq;
+      var hasGoogle = ensureServices();
+      var gMap = (typeof LeucenaMap !== 'undefined' && LeucenaMap.getMap) ? LeucenaMap.getMap() : null;
+
+      // 1. Try Google Maps Places API (New) if available
+      if (hasGoogle && !newPlacesDenied && google.maps.places && google.maps.places.AutocompleteSuggestion && typeof google.maps.places.AutocompleteSuggestion.fetchAutocompleteSuggestions === 'function') {
+        var newReq = { input: trimmed, includedPrimaryTypes: ['(cities)'] };
+        if (gMap && gMap.getBounds && !LeucenaMap.isOverviewMode()) {
+          newReq.locationBias = gMap.getBounds();
+        }
+        google.maps.places.AutocompleteSuggestion.fetchAutocompleteSuggestions(newReq)
+          .then(function (resp) {
+            if (seq !== requestSeq) return;
+            var suggestions = (resp && Array.isArray(resp.suggestions)) ? resp.suggestions : [];
+            if (suggestions.length > 0) {
+              var mapped = suggestions.slice(0, 6).map(function (s) {
+                var p = s.placePrediction || {};
+                return {
+                  placePrediction: p,
+                  main: (p.mainText && p.mainText.text) || (p.text && p.text.text) || trimmed,
+                  sec: (p.secondaryText && p.secondaryText.text) || '',
+                  description: (p.text && p.text.text) || trimmed
+                };
+              });
+              renderItems(mapped);
+            } else {
+              runGeocodeSearch(trimmed, seq);
+            }
+          })
+          .catch(function () {
+            newPlacesDenied = true;
+            if (seq !== requestSeq) return;
+            if (autocompleteService && !placesDenied) {
+              queryLegacyAutocomplete(trimmed, seq, gMap);
+            } else {
+              runGeocodeSearch(trimmed, seq);
+            }
+          });
+        return;
+      }
+
+      // 2. Try Google Maps Places API (Legacy AutocompleteService)
+      if (hasGoogle && autocompleteService && !placesDenied) {
+        queryLegacyAutocomplete(trimmed, seq, gMap);
+        return;
+      }
+
+      // 3. Fallback to Google Geocoder -> Server City Search
+      runGeocodeSearch(trimmed, seq);
+    }
+
+    function queryLegacyAutocomplete(trimmed, seq, gMap) {
+      var req = { input: trimmed, types: ['(cities)'] };
+      if (gMap && gMap.getBounds && !LeucenaMap.isOverviewMode()) {
+        req.bounds = gMap.getBounds();
+      }
+      autocompleteService.getPlacePredictions(req, function (predictions, status) {
+        if (seq !== requestSeq) return;
+        if (status === google.maps.places.PlacesServiceStatus.OK && Array.isArray(predictions) && predictions.length > 0) {
+          var mapped = predictions.slice(0, 6).map(function (p) {
+            var sf = p.structured_formatting || {};
+            return {
+              place_id: p.place_id,
+              main: sf.main_text || p.description,
+              sec: sf.secondary_text || '',
+              description: p.description
+            };
+          });
+          renderItems(mapped);
+        } else {
+          if (status === google.maps.places.PlacesServiceStatus.REQUEST_DENIED || status === google.maps.places.PlacesServiceStatus.OVER_QUERY_LIMIT) {
+            placesDenied = true;
+          }
+          runGeocodeSearch(trimmed, seq);
+        }
+      });
+    }
+
+    input.addEventListener('input', function () {
+      var val = input.value;
+      if (clearBtn) clearBtn.classList.toggle('hidden', !val);
+      clearTimeout(debounceTimer);
+      if (val.trim().length < 2) {
+        closeDropdown();
+        return;
+      }
+      debounceTimer = setTimeout(function () { queryCities(val); }, 220);
+    });
+
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        closeDropdown();
+        if (wrap.classList.contains('mobile-open')) closeMobileSearch();
+        input.blur();
+        return;
+      }
+      if (e.key === 'ArrowDown' && currentItems.length > 0) {
+        e.preventDefault();
+        activeIdx = (activeIdx + 1) % currentItems.length;
+        Array.from(resultsEl.querySelectorAll('.city-search-item')).forEach(function (el, i) {
+          el.classList.toggle('active', i === activeIdx);
+        });
+        return;
+      }
+      if (e.key === 'ArrowUp' && currentItems.length > 0) {
+        e.preventDefault();
+        activeIdx = (activeIdx - 1 + currentItems.length) % currentItems.length;
+        Array.from(resultsEl.querySelectorAll('.city-search-item')).forEach(function (el, i) {
+          el.classList.toggle('active', i === activeIdx);
+        });
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (activeIdx >= 0 && currentItems[activeIdx]) {
+          selectItem(currentItems[activeIdx]);
+        } else if (currentItems.length > 0) {
+          selectItem(currentItems[0]);
+        } else if (input.value.trim().length >= 2) {
+          queryCities(input.value.trim());
+        }
+      }
+    });
   }
 
   function setupVerificationBanner() {
@@ -3815,15 +5089,30 @@ window.LeucenaApp = (function () {
     }, 10000);
   }
 
-  async function _navigateToUserCell(gMap, latlng, detectedUf) {
+  async function _navigateToUserCell(gMap, latlng, targetRegion) {
     const currentState = typeof LeucenaMap !== 'undefined' ? LeucenaMap.getCurrentState() : null;
-    const needsSwitch = detectedUf && currentState !== detectedUf;
+    const needsSwitch = targetRegion && currentState !== targetRegion;
 
     if (needsSwitch) {
-      var name = UF_META[detectedUf] ? UF_META[detectedUf].name : detectedUf;
-      showToast(LeucenaI18n.t('map.geoSwitchingState', name), 'info');
-      selectState(detectedUf);
+      if (UF_META[targetRegion]) {
+        showToast(LeucenaI18n.t('map.geoSwitchingState', UF_META[targetRegion].name), 'info');
+        selectState(targetRegion);
+      } else if (_countriesByCode[targetRegion]) {
+        showToast(LeucenaI18n.t('map.geoSwitchingCountry', _getCountryDisplayName(_countriesByCode[targetRegion])), 'info');
+        selectCountry(targetRegion);
+      }
       await new Promise(r => google.maps.event.addListenerOnce(gMap, 'idle', r));
+    }
+
+    if (targetRegion && !UF_META[targetRegion]) {
+      gMap.setCenter(latlng);
+      gMap.setZoom(window.innerWidth <= 768 ? 13 : 14);
+      const polyId = typeof LeucenaMap !== 'undefined' ? LeucenaMap.findCellAtPosition(latlng) : null;
+      if (polyId) {
+        const data = LeucenaMap.getGridData(polyId);
+        if (data && selectedCellId !== polyId) selectCell(polyId, data);
+      }
+      return;
     }
 
     const cellId = typeof LeucenaMap !== 'undefined' ? LeucenaMap.findCellAtPosition(latlng) : null;
@@ -3856,18 +5145,19 @@ window.LeucenaApp = (function () {
       const latlng = { lat, lng };
       logEvent('geolocation_success', null, null, { lat, lng, accuracy: pos.coords.accuracy });
 
-      if (!_isInsideBrazil(lat, lng)) {
-        showBrazilOverview();
-        showToast(LeucenaI18n.t('map.geoOutsideBrazil'), 'warning');
+      const detected = _detectCountryForLatLng(lat, lng);
+      if (!detected) {
+        showWorldOverview();
+        showToast(LeucenaI18n.t('map.geoOutsideSupported'), 'warning');
         return;
       }
 
-      const detectedUf = _detectUfForLatLng(lat, lng);
-      if (detectedUf && typeof LeucenaCollab !== 'undefined' && LeucenaCollab.notifyLocationState) {
-        LeucenaCollab.notifyLocationState(detectedUf);
+      const targetRegion = (detected.code === 'BRA' && detected.uf) ? detected.uf : detected.code;
+      if (targetRegion && typeof LeucenaCollab !== 'undefined' && LeucenaCollab.notifyLocationState) {
+        LeucenaCollab.notifyLocationState(targetRegion);
       }
       _showBlueLocationDot(gMap, latlng);
-      _navigateToUserCell(gMap, latlng, detectedUf);
+      _navigateToUserCell(gMap, latlng, targetRegion);
     }
 
     function onError(err) {
@@ -7291,6 +8581,8 @@ window.LeucenaApp = (function () {
     onInboxNew,
     refreshInboxBadge,
     selectStateFromMap,
+    selectCountryFromMap,
+    syncOverviewSidebarMode,
     closeSiblingToolbarDropdown,
     openComposeModalForUser
   };

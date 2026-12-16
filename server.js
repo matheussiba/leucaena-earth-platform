@@ -303,7 +303,7 @@ app.get('/', (req, res) => {
   res.setHeader('Expires', '0');
   if (isMapHost(req)) {
     const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
-    const mapsUrl = `https://maps.googleapis.com/maps/api/js?key=${GMAPS_KEY}&libraries=drawing,geometry&callback=initGoogleMapsCallback`;
+    const mapsUrl = `https://maps.googleapis.com/maps/api/js?key=${GMAPS_KEY}&libraries=drawing,geometry,places&callback=initGoogleMapsCallback`;
     res.send(_stampLocalAssets(html).replace('__GOOGLE_MAPS_SCRIPT_URL__', mapsUrl).replace('__GA_SCRIPT__', GA_SCRIPT));
   } else {
     const mapUrl = `https://map.leucaena.earth`;
@@ -1492,13 +1492,10 @@ function determineCellStatusOnUnlock(cellId, cellGeometry) {
   if (masks.length > 0) return 'mapping';
   try {
     const cellGeom = typeof cellGeometry === 'string' ? JSON.parse(cellGeometry) : cellGeometry;
-    const cellRings = cellGeom.type === 'MultiPolygon'
-      ? cellGeom.coordinates.map(p => p[0])
-      : [cellGeom.coordinates[0]];
     const allPts = queryAll('SELECT geometry FROM occurrence_points');
     const hasPoints = allPts.some(p => {
       const g = JSON.parse(p.geometry);
-      return cellRings.some(ring => pointInPolygon([g.coordinates[0], g.coordinates[1]], ring));
+      return isLngLatInsideCellGeometry(cellGeom, g.coordinates[0], g.coordinates[1]);
     });
     return hasPoints ? 'not_yet_finished' : 'no_points';
   } catch (e) {
@@ -1620,23 +1617,30 @@ function getCellMaskSummary(gridCellId) {
 
 // If multiple cells contain the point, pick the one with smallest bbox (inner over outer overlap).
 function findGridForPoint(lng, lat) {
-  const cells = queryAll('SELECT id, geometry, grid_status FROM grid_cells');
+  const cells = queryAll(
+    `SELECT id, geometry, grid_status, min_lng, min_lat, max_lng, max_lat
+       FROM grid_cells
+      WHERE min_lng IS NULL
+         OR (min_lng <= ? AND max_lng >= ? AND min_lat <= ? AND max_lat >= ?)`,
+    [lng, lng, lat, lat]
+  );
   let bestCell = null;
   let bestArea = Infinity;
   for (const cell of cells) {
     const geom = JSON.parse(cell.geometry);
-    const rings = geom.type === 'MultiPolygon'
-      ? geom.coordinates.map(p => p[0])
-      : [geom.coordinates[0]];
-    for (const ring of rings) {
-      if (pointInPolygon([lng, lat], ring)) {
-        const xs = ring.map(c => c[0]);
-        const ys = ring.map(c => c[1]);
-        const area = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
-        if (area < bestArea) {
-          bestArea = area;
-          bestCell = cell;
-        }
+    if (isLngLatInsideCellGeometry(geom, lng, lat)) {
+      let area;
+      if (cell.min_lng != null && cell.max_lng != null && cell.min_lat != null && cell.max_lat != null) {
+        area = (cell.max_lng - cell.min_lng) * (cell.max_lat - cell.min_lat);
+      } else {
+        const rings = geom.type === 'MultiPolygon' ? geom.coordinates.map(p => p[0]) : [geom.coordinates[0]];
+        const xs = rings.flatMap(r => r.map(c => c[0]));
+        const ys = rings.flatMap(r => r.map(c => c[1]));
+        area = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+      }
+      if (area < bestArea) {
+        bestArea = area;
+        bestCell = cell;
       }
     }
   }
@@ -1644,10 +1648,19 @@ function findGridForPoint(lng, lat) {
 }
 
 function isLngLatInsideCellGeometry(geom, lng, lat) {
-  const rings = geom.type === 'MultiPolygon'
-    ? geom.coordinates.map(p => p[0])
-    : [geom.coordinates[0]];
-  return rings.some(ring => pointInPolygon([lng, lat], ring));
+  if (!geom || !geom.coordinates) return false;
+  const polys = geom.type === 'MultiPolygon' ? geom.coordinates : [geom.coordinates];
+  for (const poly of polys) {
+    if (!poly || !poly[0]) continue;
+    if (pointInPolygon([lng, lat], poly[0])) {
+      let inHole = false;
+      for (let h = 1; h < poly.length; h++) {
+        if (pointInPolygon([lng, lat], poly[h])) { inHole = true; break; }
+      }
+      if (!inHole) return true;
+    }
+  }
+  return false;
 }
 
 // Block "finished" unless every status=0 point in the cell lies in a mask exterior or within ~5.5m of the outer ring.
@@ -1656,16 +1669,16 @@ function validateFinished(cellId) {
   if (!cell) return { valid: false, error: 'Célula não encontrada' };
 
   const cellGeom = JSON.parse(cell.geometry);
-  const cellRings = cellGeom.type === 'MultiPolygon'
-    ? cellGeom.coordinates.map(p => p[0])
-    : [cellGeom.coordinates[0]];
 
   const allPoints = queryAll('SELECT * FROM occurrence_points');
   const validPointsInCell = allPoints.filter(p => {
     if (p.status !== 0) return false;
     const geom = JSON.parse(p.geometry);
     const [lng, lat] = geom.coordinates;
-    return cellRings.some(ring => pointInPolygon([lng, lat], ring));
+    if (cell.min_lng != null && (lng < cell.min_lng || lng > cell.max_lng || lat < cell.min_lat || lat > cell.max_lat)) {
+      return false;
+    }
+    return isLngLatInsideCellGeometry(cellGeom, lng, lat);
   });
 
   if (validPointsInCell.length === 0) return { valid: true };
@@ -3727,7 +3740,258 @@ app.get('/api/admin/backup-remote/status', requireAuth, (req, res) => {
   res.json(backupRemote.getRemoteBackupStatus());
 });
 
+// ── Countries Metadata Cache (for GeoIP & API validation) ──
+let _countriesMetaList = null;
+let _countriesByCode = {};
+let _countriesByIso2 = {};
+function _ensureCountriesMeta() {
+  if (_countriesMetaList) return;
+  try {
+    const p = path.join(__dirname, 'public', 'data', 'countries-meta.json');
+    _countriesMetaList = JSON.parse(fs.readFileSync(p, 'utf8'));
+    _countriesByCode = {};
+    _countriesByIso2 = {};
+    for (const c of _countriesMetaList) {
+      _countriesByCode[c.code] = c;
+      if (c.iso2) _countriesByIso2[c.iso2.toUpperCase()] = c;
+    }
+  } catch (e) {
+    _countriesMetaList = [];
+  }
+}
+
 // ── REST API ──
+
+app.get('/api/geo', (req, res) => {
+  _ensureCountriesMeta();
+  const sim = req.query.sim_country ? String(req.query.sim_country).trim().toUpperCase() : '';
+  const candidates = [
+    sim ? { val: sim, src: 'sim_query' } : null,
+    req.headers['cf-ipcountry'] ? { val: String(req.headers['cf-ipcountry']).trim().toUpperCase(), src: 'cf-ipcountry' } : null,
+    req.headers['x-vercel-ip-country'] ? { val: String(req.headers['x-vercel-ip-country']).trim().toUpperCase(), src: 'x-vercel-ip-country' } : null,
+    req.headers['cloudfront-viewer-country'] ? { val: String(req.headers['cloudfront-viewer-country']).trim().toUpperCase(), src: 'cloudfront-viewer-country' } : null,
+    req.headers['x-appengine-country'] ? { val: String(req.headers['x-appengine-country']).trim().toUpperCase(), src: 'x-appengine-country' } : null,
+    req.headers['x-country-code'] ? { val: String(req.headers['x-country-code']).trim().toUpperCase(), src: 'x-country-code' } : null,
+    req.headers['x-nf-country'] ? { val: String(req.headers['x-nf-country']).trim().toUpperCase(), src: 'x-nf-country' } : null
+  ].filter(Boolean);
+
+  for (const c of candidates) {
+    if (!c.val || c.val === 'XX' || c.val === 'T1' || c.val === 'UNKNOWN') continue;
+    if (c.val.length === 2) {
+      const meta = _countriesByIso2[c.val];
+      return res.json({
+        iso2: c.val,
+        country: meta ? meta.code : null,
+        supported: !!meta,
+        source: c.src
+      });
+    }
+    if (c.val.length === 3) {
+      const meta = _countriesByCode[c.val];
+      return res.json({
+        iso2: meta ? meta.iso2 : null,
+        country: meta ? meta.code : c.val,
+        supported: !!meta,
+        source: c.src
+      });
+    }
+  }
+  res.json({ iso2: null, country: null, supported: false, source: 'none' });
+});
+
+app.get('/api/countries', (req, res) => {
+  const rows = queryAll(`
+    SELECT COALESCE(gc.country, 'BRA') AS country,
+           COUNT(gc.id) AS cell_count,
+           SUM(CASE WHEN gc.grid_status = 'finished' THEN 1 ELSE 0 END) AS finished_count,
+           SUM(CASE WHEN gc.grid_status IN ('mapping', 'in_use') THEN 1 ELSE 0 END) AS mapping_count,
+           SUM(CASE WHEN gc.grid_status = 'not_yet_finished' THEN 1 ELSE 0 END) AS tomap_count,
+           COALESCE(SUM(gc.numpoints), 0) AS points_registered
+      FROM grid_cells gc
+     GROUP BY COALESCE(gc.country, 'BRA')
+     ORDER BY country
+  `);
+  const polyRows = queryAll(`
+    SELECT COALESCE(gc.country, 'BRA') AS country,
+           COUNT(p.id) AS polygon_count,
+           COALESCE(SUM(p.area_ha), 0) AS polygon_area_ha
+      FROM polygons p
+      JOIN grid_cells gc ON gc.id = p.grid_cell_id
+     WHERE p.deleted_at IS NULL
+     GROUP BY COALESCE(gc.country, 'BRA')
+  `);
+  const polyByCountry = {};
+  for (const r of polyRows) {
+    polyByCountry[r.country] = {
+      polygon_count: r.polygon_count || 0,
+      polygon_area_ha: Math.round((r.polygon_area_ha || 0) * 100) / 100
+    };
+  }
+  let totalCells = 0, totalFinished = 0, totalMapping = 0, totalTomap = 0, totalPoints = 0;
+  let totalPolys = 0, totalAreaHa = 0;
+  for (const r of rows) {
+    const p = polyByCountry[r.country] || { polygon_count: 0, polygon_area_ha: 0 };
+    r.polygon_count = p.polygon_count;
+    r.polygon_area_ha = p.polygon_area_ha;
+    totalCells += r.cell_count || 0;
+    totalFinished += r.finished_count || 0;
+    totalMapping += r.mapping_count || 0;
+    totalTomap += r.tomap_count || 0;
+    totalPoints += r.points_registered || 0;
+    totalPolys += r.polygon_count;
+    totalAreaHa += r.polygon_area_ha;
+  }
+  res.json({
+    countries: rows,
+    totals: {
+      country_count: rows.length,
+      cell_count: totalCells,
+      finished_count: totalFinished,
+      mapping_count: totalMapping,
+      tomap_count: totalTomap,
+      points_registered: totalPoints,
+      polygon_count: totalPolys,
+      polygon_area_ha: Math.round(totalAreaHa * 100) / 100
+    }
+  });
+});
+
+// ── City search fallback proxy (Photon + Nominatim) when Google Places/Geocoding APIs are disabled ──
+const _citySearchCache = new Map();
+const CITY_SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+const CITY_SEARCH_CACHE_MAX = 300;
+
+function _httpsGetJson(url, headers = {}, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    const httpsMod = require('https');
+    const req = httpsMod.get(url, { headers }, (resp) => {
+      if (resp.statusCode && resp.statusCode >= 400) {
+        resp.resume();
+        return reject(new Error('HTTP ' + resp.statusCode));
+      }
+      let raw = '';
+      resp.setEncoding('utf8');
+      resp.on('data', (chunk) => { raw += chunk; });
+      resp.on('end', () => {
+        try { resolve(JSON.parse(raw)); } catch (e) { reject(e); }
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(timeoutMs, () => { req.destroy(new Error('Timeout')); });
+  });
+}
+
+app.get('/api/cities/search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const lang = String(req.query.lang || 'en').trim().toLowerCase().slice(0, 2);
+  const latBias = req.query.lat != null ? Number(req.query.lat) : null;
+  const lngBias = req.query.lng != null ? Number(req.query.lng) : null;
+  if (q.length < 2) return res.json({ results: [] });
+
+  const cacheKey = `${q.toLowerCase()}|${lang}|${Number.isFinite(latBias) ? latBias.toFixed(1) : ''}|${Number.isFinite(lngBias) ? lngBias.toFixed(1) : ''}`;
+  const cached = _citySearchCache.get(cacheKey);
+  if (cached && (Date.now() - cached.ts) < CITY_SEARCH_CACHE_TTL_MS) {
+    return res.json({ results: cached.results, source: cached.source });
+  }
+
+  let results = [];
+  let source = 'none';
+
+  // 1. Try Photon (Komoot/OSM) — fast prefix autocomplete for cities worldwide
+  try {
+    const photonLang = (lang === 'en' || lang === 'de' || lang === 'fr') ? lang : 'default';
+    let url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8&lang=${photonLang}&layer=city&layer=locality&layer=district`;
+    if (Number.isFinite(latBias) && Number.isFinite(lngBias)) {
+      url += `&lat=${latBias.toFixed(4)}&lon=${lngBias.toFixed(4)}`;
+    }
+    const data = await _httpsGetJson(url, { 'User-Agent': 'leucaena.earth/1.0' }, 4500);
+    if (data && Array.isArray(data.features) && data.features.length > 0) {
+      const seen = new Set();
+      for (const f of data.features) {
+        const p = f.properties || {};
+        const coords = f.geometry && Array.isArray(f.geometry.coordinates) ? f.geometry.coordinates : null;
+        if (!coords || coords.length < 2) continue;
+        const main = p.name || p.city || p.locality || q;
+        const secParts = [];
+        if (p.state && p.state !== main) secParts.push(p.state);
+        if (p.country && p.country !== main) secParts.push(p.country);
+        const sec = secParts.join(', ');
+        const dedupeKey = `${main.toLowerCase()}|${sec.toLowerCase()}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        let viewport = null;
+        if (Array.isArray(p.extent) && p.extent.length === 4) {
+          // Photon extent: [minLon, maxLat, maxLon, minLat]
+          const [w, n, e, s] = p.extent.map(Number);
+          if ([w, n, e, s].every(Number.isFinite)) {
+            viewport = { south: Math.min(s, n), west: w, north: Math.max(s, n), east: e };
+          }
+        }
+        results.push({
+          main,
+          sec,
+          description: sec ? `${main}, ${sec}` : main,
+          lat: Number(coords[1]),
+          lng: Number(coords[0]),
+          viewport,
+          country_iso2: p.countrycode ? String(p.countrycode).toUpperCase() : null
+        });
+        if (results.length >= 6) break;
+      }
+      if (results.length > 0) source = 'photon';
+    }
+  } catch (_) {}
+
+  // 2. Fallback to OpenStreetMap Nominatim if Photon returned nothing
+  if (results.length === 0) {
+    try {
+      const nomUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=${encodeURIComponent(lang)}&q=${encodeURIComponent(q)}`;
+      const data = await _httpsGetJson(nomUrl, { 'User-Agent': 'leucaena.earth/1.0 (contact@leucaena.earth)' }, 5000);
+      if (Array.isArray(data) && data.length > 0) {
+        const seen = new Set();
+        for (const r of data) {
+          const lat = Number(r.lat);
+          const lng = Number(r.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          const addr = r.address || {};
+          const main = r.name || addr.city || addr.town || addr.village || addr.municipality || (r.display_name || '').split(',')[0].trim();
+          const secParts = [];
+          if (addr.state && addr.state !== main) secParts.push(addr.state);
+          if (addr.country && addr.country !== main) secParts.push(addr.country);
+          const sec = secParts.join(', ');
+          const dedupeKey = `${main.toLowerCase()}|${sec.toLowerCase()}`;
+          if (seen.has(dedupeKey)) continue;
+          seen.add(dedupeKey);
+          let viewport = null;
+          if (Array.isArray(r.boundingbox) && r.boundingbox.length === 4) {
+            const [s, n, w, e] = r.boundingbox.map(Number);
+            if ([s, n, w, e].every(Number.isFinite)) {
+              viewport = { south: s, west: w, north: n, east: e };
+            }
+          }
+          results.push({
+            main,
+            sec,
+            description: sec ? `${main}, ${sec}` : (r.display_name || main),
+            lat,
+            lng,
+            viewport,
+            country_iso2: addr.country_code ? String(addr.country_code).toUpperCase() : null
+          });
+          if (results.length >= 6) break;
+        }
+        if (results.length > 0) source = 'nominatim';
+      }
+    } catch (_) {}
+  }
+
+  if (_citySearchCache.size >= CITY_SEARCH_CACHE_MAX) {
+    const firstKey = _citySearchCache.keys().next().value;
+    if (firstKey) _citySearchCache.delete(firstKey);
+  }
+  _citySearchCache.set(cacheKey, { ts: Date.now(), results, source });
+  res.json({ results, source });
+});
 
 app.get('/api/states', (req, res) => {
   const rows = queryAll(`
@@ -3738,21 +4002,21 @@ app.get('/api/states', (req, res) => {
            SUM(CASE WHEN gc.grid_status = 'not_yet_finished' THEN 1 ELSE 0 END) AS tomap_count,
            COALESCE(SUM(gc.numpoints), 0) AS points_registered
     FROM grid_cell_states gcs
-    LEFT JOIN grid_cells gc ON gc.id = gcs.grid_cell_id
+    JOIN grid_cells gc ON gc.id = gcs.grid_cell_id
+    WHERE COALESCE(gc.country, 'BRA') = 'BRA'
     GROUP BY gcs.state
     ORDER BY gcs.state
   `);
-  // Polygon aggregates per state. Joined separately so the cell counts above
-  // stay correct (a cell can contain multiple polygons; SUMming them in the
-  // same query would multiply the cell rows). Soft-deleted polygons are
-  // excluded via `deleted_at IS NULL` to match the rest of the platform.
+  // Polygon aggregates per state (Brazil only).
   const polyRows = queryAll(`
     SELECT gcs.state,
            COUNT(p.id) AS polygon_count,
            COALESCE(SUM(p.area_ha), 0) AS polygon_area_ha
     FROM grid_cell_states gcs
+    JOIN grid_cells gc ON gc.id = gcs.grid_cell_id
     JOIN polygons p ON p.grid_cell_id = gcs.grid_cell_id
     WHERE p.deleted_at IS NULL
+      AND COALESCE(gc.country, 'BRA') = 'BRA'
     GROUP BY gcs.state
   `);
   const polyByState = {};
@@ -3767,10 +4031,7 @@ app.get('/api/states', (req, res) => {
     r.polygon_count = p.polygon_count;
     r.polygon_area_ha = p.polygon_area_ha;
   }
-  // True Brazil-wide aggregates: cells/polygons that span two states would
-  // otherwise be double-counted if the client summed `rows`. Compute them
-  // here from DISTINCT primary keys so the sidebar overview shows a faithful
-  // single-truth total at the top.
+  // True Brazil-wide aggregates (strictly scoped to country = 'BRA').
   const totalsRow = queryOne(`
     SELECT COUNT(DISTINCT gc.id) AS cell_count,
            SUM(CASE WHEN gc.grid_status = 'finished' THEN 1 ELSE 0 END) AS finished_count,
@@ -3778,12 +4039,15 @@ app.get('/api/states', (req, res) => {
            SUM(CASE WHEN gc.grid_status = 'not_yet_finished' THEN 1 ELSE 0 END) AS tomap_count,
            COALESCE(SUM(gc.numpoints), 0) AS points_registered
     FROM grid_cells gc
+    WHERE COALESCE(gc.country, 'BRA') = 'BRA'
   `);
   const polyTotals = queryOne(`
-    SELECT COUNT(*) AS polygon_count,
-           COALESCE(SUM(area_ha), 0) AS polygon_area_ha
-    FROM polygons
-    WHERE deleted_at IS NULL
+    SELECT COUNT(p.id) AS polygon_count,
+           COALESCE(SUM(p.area_ha), 0) AS polygon_area_ha
+    FROM polygons p
+    JOIN grid_cells gc ON gc.id = p.grid_cell_id
+    WHERE p.deleted_at IS NULL
+      AND COALESCE(gc.country, 'BRA') = 'BRA'
   `);
   res.json({
     states: rows,
@@ -3801,10 +4065,12 @@ app.get('/api/states', (req, res) => {
 
 app.get('/api/states/:uf/stats', (req, res) => {
   const uf = String(req.params.uf).trim().toUpperCase();
-  if (!/^[A-Z]{2}$/.test(uf)) {
-    return res.status(400).json({ error: 'UF inválida. Use 2 letras (ex: SP, MG).' });
+  if (!/^[A-Z]{2,3}$/.test(uf)) {
+    return res.status(400).json({ error: 'Código de região inválido. Use UF (2 letras) ou código ISO3 (3 letras).' });
   }
-  const cellIds = queryAll('SELECT DISTINCT grid_cell_id FROM grid_cell_states WHERE UPPER(state) = ?', [uf]);
+  const cellIds = uf.length === 3
+    ? queryAll("SELECT id AS grid_cell_id FROM grid_cells WHERE COALESCE(country, 'BRA') = ?", [uf])
+    : queryAll('SELECT DISTINCT grid_cell_id FROM grid_cell_states WHERE UPPER(state) = ?', [uf]);
   if (cellIds.length === 0) {
     return res.json({ state: uf, cells: 0, by_status: {}, masks: 0, mask_area_ha: 0, points: 0 });
   }
@@ -3815,70 +4081,97 @@ app.get('/api/states/:uf/stats', (req, res) => {
   let totalCells = 0;
   for (const r of statusRows) { byStatus[r.grid_status] = r.cnt; totalCells += r.cnt; }
   const maskRow = queryOne(`SELECT COUNT(*) as cnt, COALESCE(SUM(area_ha), 0) as area FROM polygons WHERE deleted_at IS NULL AND grid_cell_id IN (${ph})`, ids);
-  const cells = queryAll(`SELECT geometry FROM grid_cells WHERE id IN (${ph})`, ids);
-  let pointCount = 0;
-  if (cells.length > 0) {
-    const allPoints = queryAll('SELECT geometry FROM occurrence_points');
-    for (const p of allPoints) {
-      const g = JSON.parse(p.geometry);
-      const [lng, lat] = g.coordinates;
-      for (const c of cells) {
-        const cg = JSON.parse(c.geometry);
-        const rings = cg.type === 'MultiPolygon' ? cg.coordinates.map(poly => poly[0]) : [cg.coordinates[0]];
-        if (rings.some(ring => pointInPolygon([lng, lat], ring))) { pointCount++; break; }
-      }
-    }
-  }
+  const ptRow = queryOne(`SELECT COALESCE(SUM(numpoints), 0) as pts FROM grid_cells WHERE id IN (${ph})`, ids);
   res.json({
     state: uf,
     cells: totalCells,
     by_status: byStatus,
     masks: maskRow ? maskRow.cnt : 0,
     mask_area_ha: maskRow ? Math.round(maskRow.area * 100) / 100 : 0,
-    points: pointCount
+    points: ptRow ? ptRow.pts : 0
   });
 });
 
 app.get('/api/grid', (req, res) => {
+  const countryQ = req.query.country;
   const stateQ = req.query.state;
-  const baseSql = 'SELECT id, fid, grid_id, geometry, grid_status, numpoints, locked_by, locked_at, updated_at, worked_by, finished_by FROM grid_cells';
+  const baseSql = "SELECT id, fid, grid_id, geometry, grid_status, numpoints, locked_by, locked_at, updated_at, worked_by, finished_by, COALESCE(country, 'BRA') AS country FROM grid_cells";
   let cells;
-  if (stateQ != null && String(stateQ).trim() !== '') {
-    const uf = String(stateQ).trim().toUpperCase();
-    if (!/^[A-Z]{2}$/.test(uf)) {
-      return res.status(400).json({ error: 'Parâmetro state inválido. Use uma UF com 2 letras (ex: SP, MS).' });
+  const rawCode = (countryQ != null && String(countryQ).trim() !== '')
+    ? String(countryQ).trim().toUpperCase()
+    : (stateQ != null && String(stateQ).trim() !== '' ? String(stateQ).trim().toUpperCase() : null);
+
+  if (rawCode) {
+    if (/^[A-Z]{2}$/.test(rawCode)) {
+      const cellIds = queryAll(
+        `SELECT DISTINCT gcs.grid_cell_id
+           FROM grid_cell_states gcs
+           JOIN grid_cells gc ON gc.id = gcs.grid_cell_id
+          WHERE UPPER(gcs.state) = ? AND COALESCE(gc.country, 'BRA') = 'BRA'`,
+        [rawCode]
+      );
+      if (cellIds.length === 0) {
+        return res.json({ type: 'FeatureCollection', features: [] });
+      }
+      const placeholders = cellIds.map(() => '?').join(',');
+      cells = queryAll(`${baseSql} WHERE id IN (${placeholders})`, cellIds.map(r => r.grid_cell_id));
+    } else if (/^[A-Z]{3}$/.test(rawCode)) {
+      cells = queryAll(`${baseSql} WHERE COALESCE(country, 'BRA') = ?`, [rawCode]);
+      if (cells.length === 0) {
+        return res.json({ type: 'FeatureCollection', features: [] });
+      }
+    } else {
+      return res.status(400).json({ error: 'Parâmetro de região inválido. Use UF de 2 letras (ex: SP) ou código de país de 3 letras (ex: USA).' });
     }
-    const cellIds = queryAll('SELECT DISTINCT grid_cell_id FROM grid_cell_states WHERE UPPER(state) = ?', [uf]);
-    if (cellIds.length === 0) {
-      return res.json({ type: 'FeatureCollection', features: [] });
-    }
-    const placeholders = cellIds.map(() => '?').join(',');
-    cells = queryAll(`${baseSql} WHERE id IN (${placeholders})`, cellIds.map(r => r.grid_cell_id));
   } else {
-    cells = queryAll(baseSql);
+    cells = queryAll(`${baseSql} WHERE COALESCE(country, 'BRA') = 'BRA'`);
   }
-  const stateRows = queryAll('SELECT grid_cell_id, state FROM grid_cell_states');
+
+  const loadedIds = cells.map(c => c.id);
   const stateMap = {};
-  for (const r of stateRows) {
-    if (!stateMap[r.grid_cell_id]) stateMap[r.grid_cell_id] = [];
-    stateMap[r.grid_cell_id].push(r.state);
-  }
   const maskStats = {};
-  const polyRows = queryAll('SELECT grid_cell_id, COALESCE(area_ha,0) as area_ha, geometry, created_by FROM polygons WHERE deleted_at IS NULL');
-  for (const p of polyRows) {
-    const cid = p.grid_cell_id;
-    if (!maskStats[cid]) maskStats[cid] = { cnt: 0, ha: 0, authors: new Set() };
-    maskStats[cid].cnt++;
-    let ha = Number(p.area_ha);
-    if (!ha || ha <= 0) {
-      try {
-        ha = polygonAreaHa(JSON.parse(p.geometry));
-      } catch (e) {
-        ha = 0;
+  if (loadedIds.length > 0) {
+    if (loadedIds.length <= 900) {
+      const idPh = loadedIds.map(() => '?').join(',');
+      const stateRows = queryAll(`SELECT grid_cell_id, state FROM grid_cell_states WHERE grid_cell_id IN (${idPh})`, loadedIds);
+      for (const r of stateRows) {
+        if (!stateMap[r.grid_cell_id]) stateMap[r.grid_cell_id] = [];
+        stateMap[r.grid_cell_id].push(r.state);
+      }
+      const polyRows = queryAll(`SELECT grid_cell_id, COALESCE(area_ha,0) as area_ha, geometry, created_by FROM polygons WHERE deleted_at IS NULL AND grid_cell_id IN (${idPh})`, loadedIds);
+      for (const p of polyRows) {
+        const cid = p.grid_cell_id;
+        if (!maskStats[cid]) maskStats[cid] = { cnt: 0, ha: 0, authors: new Set() };
+        maskStats[cid].cnt++;
+        let ha = Number(p.area_ha);
+        if (!ha || ha <= 0) {
+          try { ha = polygonAreaHa(JSON.parse(p.geometry)); } catch (e) { ha = 0; }
+        }
+        maskStats[cid].ha += ha;
+        if (p.created_by && p.created_by !== 'deleted') maskStats[cid].authors.add(p.created_by);
+      }
+    } else {
+      const idSet = new Set(loadedIds);
+      const stateRows = queryAll('SELECT grid_cell_id, state FROM grid_cell_states');
+      for (const r of stateRows) {
+        if (!idSet.has(r.grid_cell_id)) continue;
+        if (!stateMap[r.grid_cell_id]) stateMap[r.grid_cell_id] = [];
+        stateMap[r.grid_cell_id].push(r.state);
+      }
+      const polyRows = queryAll('SELECT grid_cell_id, COALESCE(area_ha,0) as area_ha, geometry, created_by FROM polygons WHERE deleted_at IS NULL');
+      for (const p of polyRows) {
+        const cid = p.grid_cell_id;
+        if (!idSet.has(cid)) continue;
+        if (!maskStats[cid]) maskStats[cid] = { cnt: 0, ha: 0, authors: new Set() };
+        maskStats[cid].cnt++;
+        let ha = Number(p.area_ha);
+        if (!ha || ha <= 0) {
+          try { ha = polygonAreaHa(JSON.parse(p.geometry)); } catch (e) { ha = 0; }
+        }
+        maskStats[cid].ha += ha;
+        if (p.created_by && p.created_by !== 'deleted') maskStats[cid].authors.add(p.created_by);
       }
     }
-    maskStats[cid].ha += ha;
-    if (p.created_by && p.created_by !== 'deleted') maskStats[cid].authors.add(p.created_by);
   }
   for (const cid of Object.keys(maskStats)) {
     const m = maskStats[cid];
@@ -3888,24 +4181,25 @@ app.get('/api/grid', (req, res) => {
   const features = cells.map(c => {
     const ms = maskStats[c.id] || { cnt: 0, ha: 0, mapped_by: null };
     return {
-    type: 'Feature',
-    properties: {
-      id: c.id,
-      fid: c.fid,
-      grid_id: c.grid_id || String(c.fid),
-      grid_status: c.grid_status,
-      numpoints: c.numpoints || 0,
-      locked_by: c.locked_by,
-      locked_at: c.locked_at,
-      updated_at: c.updated_at,
-      worked_by: c.worked_by || null,
+      type: 'Feature',
+      properties: {
+        id: c.id,
+        fid: c.fid,
+        grid_id: c.grid_id || String(c.fid),
+        country: c.country || 'BRA',
+        grid_status: c.grid_status,
+        numpoints: c.numpoints || 0,
+        locked_by: c.locked_by,
+        locked_at: c.locked_at,
+        updated_at: c.updated_at,
+        worked_by: c.worked_by || null,
         finished_by: c.finished_by || null,
         states: stateMap[c.id] || [],
         mask_count: ms.cnt,
         mask_area_ha: ms.ha,
         mapped_by: ms.mapped_by || null
-    },
-    geometry: JSON.parse(c.geometry)
+      },
+      geometry: JSON.parse(c.geometry)
     };
   });
   res.json({ type: 'FeatureCollection', features });
@@ -4017,13 +4311,10 @@ app.post('/api/grid/:id/unlock', requireAuth, requireVerified, (req, res) => {
     const masksForFinish = queryAll('SELECT id FROM polygons WHERE grid_cell_id = ? AND deleted_at IS NULL LIMIT 1', [Number(id)]);
     if (masksForFinish.length === 0) {
       const cellGeomFin = JSON.parse(cell.geometry);
-      const cellRingsFin = cellGeomFin.type === 'MultiPolygon'
-        ? cellGeomFin.coordinates.map(p => p[0])
-        : [cellGeomFin.coordinates[0]];
       const unvalidatedPts = queryAll('SELECT id, geometry FROM occurrence_points WHERE status = 0')
         .filter(p => {
           const g = JSON.parse(p.geometry);
-          return cellRingsFin.some(ring => pointInPolygon([g.coordinates[0], g.coordinates[1]], ring));
+          return isLngLatInsideCellGeometry(cellGeomFin, g.coordinates[0], g.coordinates[1]);
         });
       if (unvalidatedPts.length > 0) {
         return res.status(400).json({
@@ -4049,13 +4340,10 @@ app.post('/api/grid/:id/unlock', requireAuth, requireVerified, (req, res) => {
       finishedBy = null;
       workedBy = null;
       const cellGeom = JSON.parse(cell.geometry);
-      const cellRings = cellGeom.type === 'MultiPolygon'
-        ? cellGeom.coordinates.map(p => p[0])
-        : [cellGeom.coordinates[0]];
       const allPoints = queryAll('SELECT geometry FROM occurrence_points');
       const hasPoints = allPoints.some(p => {
         const g = JSON.parse(p.geometry);
-        return cellRings.some(ring => pointInPolygon([g.coordinates[0], g.coordinates[1]], ring));
+        return isLngLatInsideCellGeometry(cellGeom, g.coordinates[0], g.coordinates[1]);
       });
       if (!hasPoints) newStatus = 'no_points';
     }
@@ -4263,7 +4551,7 @@ app.delete('/api/polygons/:id', requireAuth, requireVerified, (req, res) => {
         const allPoints = queryAll('SELECT geometry FROM occurrence_points');
         const hasPoints = allPoints.some(p => {
           const g = JSON.parse(p.geometry);
-          return cellRings.some(ring => pointInPolygon([g.coordinates[0], g.coordinates[1]], ring));
+          return isLngLatInsideCellGeometry(cellGeom, g.coordinates[0], g.coordinates[1]);
         });
         const newStatus = hasPoints ? 'not_yet_finished' : 'no_points';
         const now = new Date().toISOString();
@@ -4338,22 +4626,35 @@ app.get('/api/admin/qc/cells', requireAuth, (req, res) => {
   // state (used for the "Brasil" overview). The filter is applied via a
   // subquery against grid_cell_states so multi-state cells are caught.
   const stateRaw = req.query.state ? String(req.query.state).toUpperCase() : null;
-  const stateFilter = stateRaw && /^[A-Z]{2}$/.test(stateRaw) ? stateRaw : null;
+  const countryRaw = req.query.country ? String(req.query.country).toUpperCase() : null;
   const params = [filterStatus];
   let stateClause = '';
-  if (stateFilter) {
-    stateClause = ' AND p.grid_cell_id IN (SELECT grid_cell_id FROM grid_cell_states WHERE state = ?)';
-    params.push(stateFilter);
+  let scopeOut = null;
+  if (countryRaw === 'WORLD' || stateRaw === 'WORLD') {
+    scopeOut = 'WORLD';
+  } else if (countryRaw === 'BRA' || stateRaw === 'BR') {
+    stateClause = " AND COALESCE(gc.country, 'BRA') = 'BRA'";
+    scopeOut = 'BRA';
+  } else if (countryRaw && /^[A-Z]{3}$/.test(countryRaw)) {
+    stateClause = " AND COALESCE(gc.country, 'BRA') = ?";
+    params.push(countryRaw);
+    scopeOut = countryRaw;
+  } else if (stateRaw && /^[A-Z]{3}$/.test(stateRaw)) {
+    stateClause = " AND COALESCE(gc.country, 'BRA') = ?";
+    params.push(stateRaw);
+    scopeOut = stateRaw;
+  } else if (stateRaw && /^[A-Z]{2}$/.test(stateRaw)) {
+    stateClause = " AND COALESCE(gc.country, 'BRA') = 'BRA' AND p.grid_cell_id IN (SELECT grid_cell_id FROM grid_cell_states WHERE state = ?)";
+    params.push(stateRaw);
+    scopeOut = stateRaw;
   }
-  // Aggregate per cell: pending count, oldest pending polygon, sample creators.
-  // Includes `cell_state` so the picker UI can show which UF the cell sits
-  // in — useful when reviewing across the whole country.
   const rows = queryAll(`
     SELECT p.grid_cell_id AS cell_id,
            gc.grid_id     AS cell_grid_id,
            gc.numpoints   AS cell_points,
            gc.grid_status AS cell_status,
            gc.state       AS cell_state,
+           COALESCE(gc.country, 'BRA') AS cell_country,
            COUNT(*)       AS pending_count,
            MIN(p.created_at) AS oldest_at,
            MAX(p.updated_at) AS newest_at
@@ -4361,10 +4662,10 @@ app.get('/api/admin/qc/cells', requireAuth, (req, res) => {
       LEFT JOIN grid_cells gc ON gc.id = p.grid_cell_id
      WHERE p.deleted_at IS NULL
        AND p.qc_status = ?` + stateClause + `
-     GROUP BY p.grid_cell_id, gc.grid_id, gc.numpoints, gc.grid_status, gc.state
+     GROUP BY p.grid_cell_id, gc.grid_id, gc.numpoints, gc.grid_status, gc.state, gc.country
      ORDER BY pending_count DESC, oldest_at ASC
   `, params);
-  res.json({ status: filterStatus, state: stateFilter, cells: rows });
+  res.json({ status: filterStatus, state: scopeOut, cells: rows });
 });
 
 // Polygons in a cell that match a given QC status. Returns full geometry so
@@ -4809,12 +5110,16 @@ app.post('/api/points', requireAuth, requireVerified, (req, res) => {
 
   const gridCell = findGridForPoint(nLng, nLat);
   let gridStatusChanged = null;
-  if (gridCell && gridCell.grid_status === 'no_points') {
+  if (gridCell) {
     const now = new Date().toISOString();
-    runSQL('UPDATE grid_cells SET grid_status = ?, updated_at = ? WHERE id = ?',
-      ['not_yet_finished', now, gridCell.id]);
-    gridStatusChanged = { cellId: gridCell.id, status: 'not_yet_finished' };
-    io.emit('cell:statusChanged', { cellId: gridCell.id, status: 'not_yet_finished', username });
+    if (gridCell.grid_status === 'no_points') {
+      runSQL('UPDATE grid_cells SET grid_status = ?, numpoints = COALESCE(numpoints, 0) + 1, updated_at = ? WHERE id = ?',
+        ['not_yet_finished', now, gridCell.id]);
+      gridStatusChanged = { cellId: gridCell.id, status: 'not_yet_finished' };
+      io.emit('cell:statusChanged', { cellId: gridCell.id, status: 'not_yet_finished', username });
+    } else {
+      runSQL('UPDATE grid_cells SET numpoints = COALESCE(numpoints, 0) + 1, updated_at = ? WHERE id = ?', [now, gridCell.id]);
+    }
   }
 
   const pointData = {
@@ -4864,20 +5169,19 @@ app.delete('/api/points/:id', requireAuth, requireVerified, (req, res) => {
   let gridStatusChanged = null;
   if (gridCell) {
     const cellGeom = JSON.parse(gridCell.geometry);
-    const cellRings = cellGeom.type === 'MultiPolygon'
-      ? cellGeom.coordinates.map(p => p[0])
-      : [cellGeom.coordinates[0]];
     const remaining = queryAll('SELECT * FROM occurrence_points');
     const pointsInCell = remaining.filter(p => {
       const g = JSON.parse(p.geometry);
-      return cellRings.some(ring => pointInPolygon([g.coordinates[0], g.coordinates[1]], ring));
+      return isLngLatInsideCellGeometry(cellGeom, g.coordinates[0], g.coordinates[1]);
     });
+    const now = new Date().toISOString();
     if (pointsInCell.length === 0 && gridCell.grid_status !== 'no_points') {
-      const now = new Date().toISOString();
-      runSQL('UPDATE grid_cells SET grid_status = ?, updated_at = ? WHERE id = ?',
+      runSQL('UPDATE grid_cells SET grid_status = ?, numpoints = 0, updated_at = ? WHERE id = ?',
         ['no_points', now, gridCell.id]);
       gridStatusChanged = { cellId: gridCell.id, status: 'no_points' };
       io.emit('cell:statusChanged', { cellId: gridCell.id, status: 'no_points', username });
+    } else {
+      runSQL('UPDATE grid_cells SET numpoints = ?, updated_at = ? WHERE id = ?', [pointsInCell.length, now, gridCell.id]);
     }
   }
 
@@ -5119,6 +5423,7 @@ app.get('/api/export/grid-status', (req, res) => {
         id: c.id,
         fid: c.fid,
         grid_id: c.grid_id || String(c.fid),
+        country: c.country || 'BRA',
         grid_status: c.grid_status,
         numpoints: c.numpoints || 0,
         worked_by: c.worked_by || null,

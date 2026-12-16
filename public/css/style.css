@@ -8439,3 +8439,380 @@ body.sv-active.qc-review-active .qc-review-panel {
     display: none;
   }
 }
+
+/* ── Global / Earth Region Picker Tabs & Country Cards ── */
+.region-picker-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 6px 24px 2px;
+}
+.region-picker-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.region-picker-tab:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+.region-picker-tab.active {
+  background: rgba(22, 163, 74, 0.16);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+.region-picker-tab svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.region-picker-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.region-picker-panel.hidden {
+  display: none;
+}
+.region-world-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+.region-picker-brazil-btn:hover .region-world-icon,
+.region-picker-brazil-btn.active .region-world-icon {
+  color: #fff;
+}
+.country-card-code {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--accent);
+  min-width: 34px;
+  letter-spacing: 0.03em;
+  line-height: 1;
+}
+.country-card-native {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.region-picker-empty {
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 24px 12px;
+}
+
+/* ── First-Time Foreign Visitor Welcome Modal ── */
+.world-welcome-card {
+  max-width: 500px;
+}
+.world-welcome-subtitle {
+  margin: 4px 24px 12px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.world-welcome-quick-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 24px;
+}
+.world-welcome-primary-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 16px;
+  font-size: 14px;
+  font-weight: 700;
+  border-radius: var(--radius);
+}
+.world-welcome-btn-code {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.22);
+  letter-spacing: 0.05em;
+}
+.world-welcome-world-btn {
+  width: 100%;
+  margin: 0;
+}
+.world-welcome-or {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  margin: 14px 24px 4px;
+}
+.world-welcome-results {
+  flex: 1;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px 24px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.world-welcome-result-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s, border-color 0.15s;
+}
+.world-welcome-result-row:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--accent);
+}
+.world-welcome-result-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.world-welcome-result-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 45%;
+}
+
+/* ── Google Maps City Searcher (Desktop inline pill + Neat Mobile collapsible icon) ── */
+.city-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+.city-search-mobile-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(8px);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  flex-shrink: 0;
+}
+.city-search-mobile-btn:hover,
+.city-search-wrap.mobile-open .city-search-mobile-btn {
+  background: rgba(22, 163, 74, 0.22);
+  border-color: var(--accent);
+  color: #fff;
+}
+.city-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 240px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: width 0.2s ease, border-color 0.2s, background 0.2s, box-shadow 0.2s;
+}
+.city-search-box:focus-within {
+  width: 310px;
+  border-color: var(--accent);
+  background: rgba(15, 23, 42, 0.9);
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.18);
+}
+.city-search-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.city-search-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #f1f5f9;
+  font-size: 13px;
+  font-family: inherit;
+}
+.city-search-input::placeholder {
+  color: rgba(226, 232, 240, 0.52);
+}
+.city-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.city-search-clear:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+.city-search-results {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  min-width: 260px;
+  max-height: 280px;
+  overflow-y: auto;
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 12px;
+  padding: 4px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  z-index: 600;
+}
+.city-search-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.12s;
+}
+.city-search-item:hover,
+.city-search-item.active {
+  background: rgba(22, 163, 74, 0.2);
+}
+.city-search-item svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.city-search-item-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.city-search-item-main {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.city-search-item-sec {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.city-search-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: #94a3b8;
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .city-search-box {
+    width: 185px;
+  }
+  .city-search-box:focus-within {
+    width: 240px;
+  }
+}
+
+@media (max-width: 768px) {
+  .top-bar-center {
+    display: flex !important;
+    flex: 0 0 auto;
+    margin: 0 4px;
+  }
+  .city-search-mobile-btn {
+    display: inline-flex;
+  }
+  .city-search-box {
+    display: none;
+  }
+  .city-search-wrap.mobile-open .city-search-box {
+    display: flex;
+    position: fixed;
+    top: calc(var(--topbar-height, 52px) + 6px);
+    left: 12px;
+    right: 12px;
+    width: auto !important;
+    height: 40px;
+    padding: 0 12px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.96);
+    border-color: var(--accent);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    z-index: 450;
+  }
+  .city-search-wrap.mobile-open .city-search-results {
+    min-width: 0;
+    left: 0;
+    right: 0;
+  }
+  .region-picker-tabs {
+    padding: 4px 16px 2px;
+  }
+  .world-welcome-subtitle,
+  .world-welcome-quick-actions,
+  .world-welcome-or {
+    margin-left: 16px;
+    margin-right: 16px;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .world-welcome-results {
+    padding: 6px 16px 14px;
+  }
+}

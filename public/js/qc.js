@@ -126,14 +126,18 @@ window.LeucenaQC = (function () {
     return uf ? String(uf).toUpperCase() : null;
   }
 
-  /** Update the small scope label inside the picker (shows "Brasil" or UF). */
+  /** Update the small scope label inside the picker (shows "Mundo", "Brasil", country, or UF). */
   function _renderScopeHint() {
     const el = document.getElementById('qc-picker-scope');
     if (!el) return;
     const uf = _currentScopeUF();
-    el.textContent = uf
-      ? _t('qc.scopeState', 'Mostrando células de {uf}').replace('{uf}', uf)
-      : _t('qc.scopeBrazil', 'Mostrando células do Brasil inteiro');
+    if (uf === 'WORLD') {
+      el.textContent = _t('qc.scopeWorld', 'Mostrando células do mundo inteiro');
+    } else if (uf) {
+      el.textContent = _t('qc.scopeState', 'Mostrando células de {uf}').replace('{uf}', uf);
+    } else {
+      el.textContent = _t('qc.scopeBrazil', 'Mostrando células do Brasil inteiro');
+    }
   }
 
   function _closePicker() {
@@ -157,7 +161,13 @@ window.LeucenaQC = (function () {
     // appear.
     const uf = _currentScopeUF();
     let url = '/api/admin/qc/cells?status=' + encodeURIComponent(status);
-    if (uf) url += '&state=' + encodeURIComponent(uf);
+    if (uf === 'WORLD') {
+      url += '&country=WORLD';
+    } else if (uf) {
+      url += '&state=' + encodeURIComponent(uf);
+    } else {
+      url += '&country=BRA';
+    }
 
     let payload;
     try {

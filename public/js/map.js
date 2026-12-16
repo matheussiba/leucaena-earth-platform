@@ -6,9 +6,14 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
   const gridCellBounds = {};
   const gridCellGeometry = {}; // GeoJSON geometry per cell id (for point-in-cell checks)
   const gridCache = {};         // client-side cache: state key → FeatureCollection
-  let _currentState = null;     // loaded state UF (null = all)
-  let _statesLayer = null;      // google.maps.Data — state boundary outlines (non-interactive)
-  let _statesGeoJson = null;    // cached FeatureCollection for state boundaries
+  let _currentState = null;     // loaded region: null = Brazil overview, 'WORLD' = World overview, 'SP' = BR UF, 'USA' = country ISO3
+  let _statesLayer = null;      // google.maps.Data — Brazil state boundary outlines
+  let _statesGeoJson = null;    // cached FeatureCollection for Brazil state boundaries
+  let _countriesLayer = null;   // google.maps.Data — World country outlines (Mundo inteiro overview)
+  let _countriesGeoJson = null; // cached FeatureCollection for World country boundaries
+  let _countryStatsCache = {};  // country code -> stats object
+  let _countryMetaByCode = {};  // country code -> meta from countries-meta.json
+  let _hoveredCountryFeature = null;
   let _gridClickable = true;
   let _gridsHollow = false;
   const pointMarkersById = {};
@@ -320,6 +325,17 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
   let _stateTooltipEl = null;
   let _stateStatsCache = {};
   const BRAZIL_VIEW_BOUNDS = { south: -33.75, west: -73.99, north: 5.27, east: -34.79 };
+  const WORLD_VIEW_BOUNDS = { south: -40, west: -165, north: 48, east: 175 };
+
+  function isOverviewMode(code) {
+    const c = code !== undefined ? code : _currentState;
+    return !c || c === 'WORLD';
+  }
+
+  function isNonBrazilCountryMode(code) {
+    const c = code !== undefined ? code : _currentState;
+    return typeof c === 'string' && c.length === 3 && c !== 'BRA';
+  }
 
   function _ensureStateTooltip() {
     if (_stateTooltipEl) return;
@@ -395,6 +411,156 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     _stateStatsCache = stats || {};
   }
 
+  function setCountryStats(stats) {
+    _countryStatsCache = stats || {};
+    if (_countriesLayer && _currentState === 'WORLD') {
+      _applyWorldOutlineStyle();
+    }
+  }
+
+  function setCountriesMeta(list) {
+    _countryMetaByCode = {};
+    if (Array.isArray(list)) {
+      for (const c of list) _countryMetaByCode[c.code] = c;
+    }
+  }
+
+  function _getLocalizedCountryName(feature, code) {
+    const lang = (typeof LeucenaI18n !== 'undefined' && LeucenaI18n.getLang) ? LeucenaI18n.getLang() : 'pt';
+    const meta = _countryMetaByCode[code];
+    if (meta) return meta[lang] || meta.pt || meta.en || code;
+    return feature.getProperty('name_' + lang) || feature.getProperty('name_pt') || feature.getProperty('name_en') || code;
+  }
+
+  function _showCountryTooltip(e) {
+    _ensureStateTooltip();
+    var code = e.feature.getProperty('code');
+    var name = _getLocalizedCountryName(e.feature, code);
+    var stats = _countryStatsCache[code];
+    var cells = stats ? stats.cells : 0;
+    var pts = stats && stats.pointsRegistered != null ? Number(stats.pointsRegistered) : 0;
+    var polys = stats && stats.polygonCount != null ? Number(stats.polygonCount) : 0;
+    var pctF = stats ? stats.pctFinished || 0 : 0;
+    var pctM = stats ? stats.pctMapping || 0 : 0;
+    var pctT = stats ? stats.pctTomap || 0 : 0;
+    var overallPct = pctF + pctM;
+
+    var t = (typeof LeucenaI18n !== 'undefined' && LeucenaI18n.t) ? LeucenaI18n.t : function (k) { return k; };
+    var unitLabel = code === 'BRA'
+      ? (cells + ' ' + (cells === 1 ? t('map.unitCell') : t('map.unitCells')))
+      : (cells + ' ' + (cells === 1 ? t('map.unitPolygon') : t('map.unitPolygons')));
+    var ptsLine = '<div class="stt-points">' + t('map.stateTooltipPoints', String(pts)) + (polys > 0 ? (' · ' + polys + ' ' + (polys === 1 ? t('map.unitMask') : t('map.unitMasks'))) : '') + '</div>';
+
+    _stateTooltipEl.innerHTML =
+      '<div class="stt-name">' + name + '</div>' +
+      '<div class="stt-uf">' + code + ' · ' + unitLabel + '</div>' +
+      ptsLine +
+      '<div class="stt-overall">' + overallPct.toFixed(1) + '%</div>' +
+      '<div class="stt-bar">' +
+        '<div class="stt-bar-finished" style="width:' + pctF.toFixed(1) + '%"></div>' +
+        '<div class="stt-bar-mapping" style="width:' + pctM.toFixed(1) + '%"></div>' +
+        '<div class="stt-bar-tomap" style="width:' + pctT.toFixed(1) + '%"></div>' +
+      '</div>' +
+      '<div class="stt-legend">' +
+        '<span class="stt-leg-item stt-leg-finished">' + pctF.toFixed(1) + '% ' + t('status.finished') + '</span>' +
+        '<span class="stt-leg-item stt-leg-mapping">' + pctM.toFixed(1) + '% ' + t('status.mapping') + '</span>' +
+        '<span class="stt-leg-item stt-leg-tomap">' + pctT.toFixed(1) + '% ' + t('sidebar.progressToMap') + '</span>' +
+      '</div>';
+    _stateTooltipEl.style.display = '';
+
+    var pixel = _latLngToPixel(e.latLng);
+    if (pixel) {
+      _stateTooltipEl.style.left = (pixel.x + 16) + 'px';
+      _stateTooltipEl.style.top = (pixel.y - 12) + 'px';
+    }
+  }
+
+  async function _ensureWorldOutlinesLoaded() {
+    if (!map) return;
+    if (_countriesLayer) return;
+    try {
+      if (!_countriesGeoJson) {
+        var res = await fetch('/data/world-countries.geojson');
+        _countriesGeoJson = await res.json();
+      }
+      _countriesLayer = new google.maps.Data({ map: _currentState === 'WORLD' ? map : null });
+      _countriesLayer.addGeoJson(_countriesGeoJson);
+
+      _countriesLayer.addListener('mouseover', function (e) {
+        if (_currentState !== 'WORLD') return;
+        _hoveredCountryFeature = e.feature;
+        var code = e.feature.getProperty('code');
+        var stats = _countryStatsCache[code];
+        var pct = stats ? (stats.pctFinished || stats.pct || 0) : 0;
+        var hasPolys = stats && stats.polygonCount > 0;
+        var hoverFill = pct > 50 ? '#4ade80' : (hasPolys || pct > 10) ? '#60a5fa' : '#a78bfa';
+        _countriesLayer.overrideStyle(e.feature, {
+          fillOpacity: 0.48,
+          fillColor: hoverFill,
+          strokeColor: '#ffffff',
+          strokeWeight: 2,
+          strokeOpacity: 1
+        });
+        map.getDiv().style.cursor = 'pointer';
+        _showCountryTooltip(e);
+      });
+      _countriesLayer.addListener('mouseout', function (e) {
+        if (_currentState !== 'WORLD') return;
+        _hoveredCountryFeature = null;
+        _countriesLayer.revertStyle(e.feature);
+        map.getDiv().style.cursor = '';
+        _hideStateTooltip();
+      });
+      map.addListener('mousemove', function (e) {
+        if (!_hoveredCountryFeature || _currentState !== 'WORLD' || !_stateTooltipEl || _stateTooltipEl.style.display === 'none') return;
+        var pixel = _latLngToPixel(e.latLng);
+        if (pixel) {
+          _stateTooltipEl.style.left = (pixel.x + 16) + 'px';
+          _stateTooltipEl.style.top = (pixel.y - 12) + 'px';
+        }
+      });
+      _countriesLayer.addListener('click', function (e) {
+        if (_currentState !== 'WORLD') return;
+        _hideStateTooltip();
+        var code = e.feature.getProperty('code');
+        if (code && typeof LeucenaApp !== 'undefined' && LeucenaApp.selectCountryFromMap) {
+          LeucenaApp.selectCountryFromMap(code);
+        }
+      });
+      _applyWorldOutlineStyle();
+    } catch (e) { /* non-critical */ }
+  }
+
+  function _applyWorldOutlineStyle() {
+    if (!_countriesLayer) return;
+    _hoveredCountryFeature = null;
+    _countriesLayer.revertStyle();
+    _hideStateTooltip();
+    if (_currentState !== 'WORLD') {
+      _countriesLayer.setMap(null);
+      return;
+    }
+    _countriesLayer.setMap(map);
+    _countriesLayer.setStyle(function (feature) {
+      var code = feature.getProperty('code');
+      var name = _getLocalizedCountryName(feature, code);
+      var stats = _countryStatsCache[code];
+      var pct = stats ? (stats.pctFinished || stats.pct || 0) : 0;
+      var hasPolys = stats && stats.polygonCount > 0;
+      var fill = pct > 50 ? '#22c55e' : (hasPolys || pct > 10) ? '#3b82f6' : '#6366f1';
+      return {
+        fillOpacity: hasPolys ? 0.30 : 0.18,
+        fillColor: fill,
+        strokeColor: 'rgba(255,255,255,0.35)',
+        strokeWeight: 1.1,
+        strokeOpacity: 1,
+        clickable: true,
+        zIndex: 1,
+        title: name
+      };
+    });
+  }
+
   async function _loadStateOutlines() {
     if (!map) return;
     try {
@@ -455,6 +621,11 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     _hoveredStateFeature = null;
     _statesLayer.revertStyle();
     _hideStateTooltip();
+    // Hide Brazil state outlines when in World overview or a non-Brazil country
+    if (uf === 'WORLD' || isNonBrazilCountryMode(uf)) {
+      _statesLayer.setStyle(function () { return { visible: false }; });
+      return;
+    }
     if (!uf) {
       _statesLayer.setStyle(function (feature) {
         var fUf = feature.getProperty('abbrev_state');
@@ -768,9 +939,19 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
   }
 
   function isLngLatInsideGeometry(lng, lat, geometry) {
-    if (!geometry) return false;
-    const rings = getGeometryRings(geometry);
-    return rings.some(ring => pointInPolygonRing(lng, lat, ring));
+    if (!geometry || !geometry.coordinates) return false;
+    const polys = geometry.type === 'MultiPolygon' ? geometry.coordinates : [geometry.coordinates];
+    for (const poly of polys) {
+      if (!poly || !poly[0]) continue;
+      if (pointInPolygonRing(lng, lat, poly[0])) {
+        let inHole = false;
+        for (let h = 1; h < poly.length; h++) {
+          if (pointInPolygonRing(lng, lat, poly[h])) { inHole = true; break; }
+        }
+        if (!inHole) return true;
+      }
+    }
+    return false;
   }
 
   function isLatLngInsideMappingCell(cellId, latLng) {
@@ -783,16 +964,41 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
   }
 
   function bufferBounds(bounds, factor) {
+    if (!bounds) return null;
     const ne = bounds.getNorthEast();
     const sw = bounds.getSouthWest();
-    const latSpan = ne.lat() - sw.lat();
-    const lngSpan = ne.lng() - sw.lng();
+    const latSpan = Math.max(0.001, ne.lat() - sw.lat());
+    const crossesAntimeridian = sw.lng() > ne.lng();
+    const lngSpan = crossesAntimeridian
+      ? (360 - sw.lng() + ne.lng())
+      : Math.max(0.001, ne.lng() - sw.lng());
+    // If the buffered span covers most of the globe or crosses the antimeridian widely,
+    // skip strict latLngBounds restriction so Google Maps never rejects west > east.
+    if (crossesAntimeridian || lngSpan * (1 + factor * 2) >= 340) {
+      return null;
+    }
     const latBuf = latSpan * factor;
     const lngBuf = lngSpan * factor;
+    const south = Math.max(-85, sw.lat() - latBuf);
+    const north = Math.min(85, ne.lat() + latBuf);
+    const west = Math.max(-180, sw.lng() - lngBuf);
+    const east = Math.min(180, ne.lng() + lngBuf);
+    if (west >= east) return null;
     return new google.maps.LatLngBounds(
-      { lat: sw.lat() - latBuf, lng: sw.lng() - lngBuf },
-      { lat: ne.lat() + latBuf, lng: ne.lng() + lngBuf }
+      { lat: south, lng: west },
+      { lat: north, lng: east }
     );
+  }
+
+  function _getPreferredBoundsForRegion(regionCode) {
+    if (isNonBrazilCountryMode(regionCode) && _countryMetaByCode[regionCode] && _countryMetaByCode[regionCode].bounds) {
+      const b = _countryMetaByCode[regionCode].bounds;
+      return new google.maps.LatLngBounds(
+        { lat: b.south, lng: b.west },
+        { lat: b.north, lng: b.east }
+      );
+    }
+    return gridBounds;
   }
 
   function prepareGridData(fc) {
@@ -894,17 +1100,59 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     }, TRANSITION_SAFETY_TIMEOUT_MS);
   }
 
-  function _toggleSidebarForBrazilView(isBrazil) {
+  function _toggleSidebarForBrazilView(mode) {
+    // mode can be boolean (legacy: true = brazil overview, false = active state/country) or 'world' | 'brazil' | false
+    var isOverview = mode === true || mode === 'brazil' || mode === 'world';
     var progress = document.getElementById('mapping-progress');
     var filters = document.getElementById('sidebar-filters');
     var prompt = document.getElementById('sidebar-brazil-prompt');
     var brazilStats = document.getElementById('sidebar-brazil-stats');
     var cellSearch = document.getElementById('cell-search-section');
-    if (progress) progress.style.display = isBrazil ? 'none' : '';
-    if (filters) filters.style.display = isBrazil ? 'none' : '';
-    if (prompt) prompt.style.display = isBrazil ? '' : 'none';
-    if (brazilStats) brazilStats.style.display = isBrazil ? '' : 'none';
-    if (cellSearch) cellSearch.style.display = isBrazil ? 'none' : '';
+    if (progress) progress.style.display = isOverview ? 'none' : '';
+    if (filters) filters.style.display = isOverview ? 'none' : '';
+    if (prompt) prompt.style.display = isOverview ? '' : 'none';
+    if (brazilStats) brazilStats.style.display = isOverview ? '' : 'none';
+    if (cellSearch) cellSearch.style.display = isOverview ? 'none' : '';
+    if (typeof LeucenaApp !== 'undefined' && LeucenaApp.syncOverviewSidebarMode) {
+      LeucenaApp.syncOverviewSidebarMode(mode === 'world' ? 'world' : (isOverview ? 'brazil' : null));
+    }
+  }
+
+  function _showWorldOverview() {
+    _cancelPendingCellZoom();
+    gridLayer.forEach(f => gridLayer.remove(f));
+    Object.keys(gridData).forEach(k => delete gridData[k]);
+    Object.keys(gridCellBounds).forEach(k => delete gridCellBounds[k]);
+    Object.keys(gridCellGeometry).forEach(k => delete gridCellGeometry[k]);
+    gridBounds = null;
+    restrictionBounds = null;
+    initialZoom = null;
+    initialCenter = null;
+    _editZoomEnforced = false;
+    const worldBounds = new google.maps.LatLngBounds(
+      { lat: WORLD_VIEW_BOUNDS.south, lng: WORLD_VIEW_BOUNDS.west },
+      { lat: WORLD_VIEW_BOUNDS.north, lng: WORLD_VIEW_BOUNDS.east }
+    );
+    map.setOptions({
+      minZoom: 2,
+      restriction: null
+    });
+    if (gridLayer) gridLayer.setMap(map);
+    _showMapTransition();
+    map.fitBounds(worldBounds);
+    _applyStateOutlineFilter('WORLD');
+    _ensureWorldOutlinesLoaded().then(() => {
+      if (_currentState === 'WORLD') _applyWorldOutlineStyle();
+    });
+    updateFilterCounts();
+    refreshPointVisibility();
+    if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.refreshPolyVisibility) LeucenaDrawing.refreshPolyVisibility();
+    _toggleSidebarForBrazilView('world');
+    google.maps.event.addListenerOnce(map, 'idle', () => {
+      initialZoom = map.getZoom();
+      initialCenter = map.getCenter();
+      _hideMapTransitionWhenTilesReady();
+    });
   }
 
   function _showBrazilOverview() {
@@ -924,16 +1172,17 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     restrictionBounds = bufferBounds(brBounds, 0.15);
     map.setOptions({
       minZoom: null,
-      restriction: { latLngBounds: restrictionBounds, strictBounds: false }
+      restriction: restrictionBounds ? { latLngBounds: restrictionBounds, strictBounds: false } : null
     });
     if (gridLayer) gridLayer.setMap(map);
     _showMapTransition();
     map.fitBounds(brBounds);
+    _applyWorldOutlineStyle();
     _applyStateOutlineFilter(null);
     updateFilterCounts();
     refreshPointVisibility();
     if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.refreshPolyVisibility) LeucenaDrawing.refreshPolyVisibility();
-    _toggleSidebarForBrazilView(true);
+    _toggleSidebarForBrazilView('brazil');
     google.maps.event.addListenerOnce(map, 'idle', () => {
       _hideMapTransitionWhenTilesReady();
     });
@@ -943,6 +1192,21 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
   let _stateIdleListener = null;
 
   async function loadGrid() {
+    if (_currentState === 'WORLD') {
+      _showWorldOverview();
+      if (_brazilIdleListener) google.maps.event.removeListener(_brazilIdleListener);
+      _brazilIdleListener = map.addListener('idle', () => {
+        refreshPointVisibility();
+        if (typeof LeucenaDrawing !== 'undefined' && LeucenaDrawing.refreshPolyVisibility) LeucenaDrawing.refreshPolyVisibility();
+      });
+      google.maps.event.addListenerOnce(map, 'idle', () => {
+        scheduleAutoLabelsOff();
+        if (typeof LeucenaApp !== 'undefined' && LeucenaApp.scheduleAutoCollapseLegend) {
+          LeucenaApp.scheduleAutoCollapseLegend();
+        }
+      });
+      return;
+    }
     if (!_currentState) {
       _showBrazilOverview();
       if (_brazilIdleListener) google.maps.event.removeListener(_brazilIdleListener);
@@ -961,7 +1225,9 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
       return;
     }
     try {
-      const url = `/api/grid?state=${_currentState}`;
+      const url = isNonBrazilCountryMode(_currentState)
+        ? `/api/grid?country=${_currentState}`
+        : `/api/grid?state=${_currentState}`;
       const cacheKey = _currentState;
       let fc;
       if (gridCache[cacheKey]) {
@@ -973,13 +1239,16 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
       }
       const ufInit = _currentState;
       prepareGridData(fc);
-      restrictionBounds = bufferBounds(gridBounds, 0.15);
+      const fitTarget = _getPreferredBoundsForRegion(ufInit);
+      restrictionBounds = bufferBounds(fitTarget, 0.15);
       map.setOptions({
-        restriction: { latLngBounds: restrictionBounds, strictBounds: false }
+        minZoom: null,
+        restriction: restrictionBounds ? { latLngBounds: restrictionBounds, strictBounds: false } : null
       });
+      _applyWorldOutlineStyle();
       if (gridLayer) gridLayer.setMap(null);
       _showMapTransition();
-      map.fitBounds(gridBounds);
+      map.fitBounds(fitTarget);
       google.maps.event.addListenerOnce(map, 'idle', function () {
         if (_currentState !== ufInit) return;
         _finalizeStateLoad(fc, ufInit);
@@ -1002,14 +1271,14 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
       google.maps.event.removeListener(_stateIdleListener);
       _stateIdleListener = null;
     }
+    if (_currentState === 'WORLD') {
+      _showWorldOverview();
+      return;
+    }
     if (!_currentState) {
       _showBrazilOverview();
       return;
     }
-    // Cover the map immediately: the user may see a few frames of the previous
-    // view (Brasil, or another state) being cleared before fitBounds runs, and
-    // the fetch for uncached states can take 100-300 ms. Hiding everything
-    // behind the overlay from the very first frame keeps the transition clean.
     _showMapTransition();
     gridLayer.forEach(f => gridLayer.remove(f));
     Object.keys(gridData).forEach(k => delete gridData[k]);
@@ -1019,30 +1288,31 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     let fc;
     if (gridCache[cacheKey]) {
       fc = gridCache[cacheKey];
-      // Defer to next frame so the click handler returns immediately even on cache hit.
-      // Equalises timing vs the uncached path; without this the synchronous prepareGridData +
-      // setOptions + fitBounds runs inside the same click event, blocking the compositor for
-      // 200 ms+ and producing visible blur during the camera animation (esp. on hi-DPI).
       await new Promise((r) => requestAnimationFrame(() => r()));
       if (_currentState !== cacheKey) return;
     } else {
-      const url = `/api/grid?state=${_currentState}`;
+      const url = isNonBrazilCountryMode(_currentState)
+        ? `/api/grid?country=${_currentState}`
+        : `/api/grid?state=${_currentState}`;
       const res = await fetch(url);
       fc = await res.json();
       gridCache[cacheKey] = fc;
     }
     prepareGridData(fc);
-    restrictionBounds = bufferBounds(gridBounds, 0.15);
+    const fitTarget = _getPreferredBoundsForRegion(_currentState);
+    restrictionBounds = bufferBounds(fitTarget, 0.15);
     map.setOptions({
-      restriction: { latLngBounds: restrictionBounds, strictBounds: false }
+      minZoom: null,
+      restriction: restrictionBounds ? { latLngBounds: restrictionBounds, strictBounds: false } : null
     });
     const ufLoaded = _currentState;
+    _applyWorldOutlineStyle();
     _applyStateOutlineFilter(_currentState);
     _toggleSidebarForBrazilView(false);
 
     if (gridLayer) gridLayer.setMap(null);
     _showMapTransition();
-    map.fitBounds(gridBounds);
+    map.fitBounds(fitTarget);
 
     google.maps.event.addListenerOnce(map, 'idle', function () {
       if (_currentState !== ufLoaded) return;
@@ -1917,6 +2187,16 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     _cancelPendingCellZoom();
     const mySeq = _cellZoomSeq;
 
+    // For non-Brazil country polygons: if the user already zoomed into a city/area
+    // inside this polygon (e.g. via the City Searcher), preserve their camera view
+    // instead of yanking them back out to country zoom!
+    const isCountryPoly = isNonBrazilCountryMode();
+    if (isCountryPoly && map.getZoom() >= 9 && isLatLngInsideMappingCell(cellId, map.getCenter())) {
+      releasePanRestriction();
+      restrictPanToCell(cellId, true);
+      return;
+    }
+
     // Clear any existing minZoom / pan snap-back first so fitBounds isn't
     // clamped (e.g. clicking Home while editing, or re-locking a cell).
     releasePanRestriction();
@@ -1925,12 +2205,17 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
 
     const center = bounds.getCenter();
     const container = document.getElementById('map');
-    const padH = Math.round(container.offsetWidth * 0.20);
-    const padV = Math.round(container.offsetHeight * 0.20);
+    const padH = Math.round(container.offsetWidth * (isCountryPoly ? 0.08 : 0.20));
+    const padV = Math.round(container.offsetHeight * (isCountryPoly ? 0.08 : 0.20));
 
     _whenCameraSettles(mySeq, () => {
       map.fitBounds(bounds, { top: padV, right: padH, bottom: padV, left: padH });
     }, () => {
+      if (isCountryPoly) {
+        if (_editingCellId && _editingCellId !== String(cellId)) return;
+        restrictPanToCell(cellId, false);
+        return;
+      }
       const maxZoom = map.maxZoom || 22;
       const targetZoom = Math.min(map.getZoom() + 1, maxZoom);
       _whenCameraSettles(mySeq, () => {
@@ -1938,7 +2223,7 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
         map.setZoom(targetZoom);
       }, () => {
         if (_editingCellId && _editingCellId !== String(cellId)) return;
-        restrictPanToCell(cellId);
+        restrictPanToCell(cellId, false);
       });
     });
   }
@@ -2063,21 +2348,32 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
   let _editSafeCenter = null;
   let _editAllowedBounds = null;
 
-  function restrictPanToCell(cellId) {
+  function restrictPanToCell(cellId, preserveCamera) {
     const cellBounds = getCellBounds(cellId);
     if (!cellBounds) return;
 
+    const isCountryPoly = isNonBrazilCountryMode();
     const cellCenter = cellBounds.getCenter();
-    map.setCenter(cellCenter);
+    if (!preserveCamera) {
+      map.setCenter(cellCenter);
+    }
 
-    // Lock to the zoom level zoomToCell settled on
-    _editMinZoom = map.getZoom();
+    // For Brazil cells: lock minZoom to the zoom level zoomToCell settled on.
+    // For non-Brazil country polygons: allow zooming out down to country/polygon fit zoom (never trapping user at zoom 15).
+    if (isCountryPoly) {
+      _editMinZoom = preserveCamera ? Math.min(initialZoom != null ? initialZoom : 3, map.getZoom()) : Math.min(map.getZoom(), initialZoom != null ? initialZoom : map.getZoom());
+      _editMinZoom = Math.max(2, _editMinZoom);
+      _editAllowedBounds = bufferBounds(cellBounds, 0.15) || cellBounds;
+    } else {
+      _editMinZoom = map.getZoom();
+      _editAllowedBounds = map.getBounds() || bufferBounds(cellBounds, 0.5);
+    }
+
     _editZoomEnforced = true;
     _zoomWarnCount = 0;
     map.setOptions({ minZoom: _editMinZoom, restriction: null });
 
-    _editSafeCenter = cellCenter;
-    _editAllowedBounds = map.getBounds() || bufferBounds(cellBounds, 0.5);
+    _editSafeCenter = preserveCamera ? map.getCenter() : cellCenter;
 
     updateZoomButtons();
     updateAreaLabelsForZoom();
@@ -2086,10 +2382,43 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     panWarningListener = map.addListener('dragend', () => {
       const center = map.getCenter();
       if (_editAllowedBounds && !_editAllowedBounds.contains(center)) {
-        map.panTo(_editSafeCenter);
+        if (isCountryPoly) {
+          // Gently clamp back inside the country polygon bounds instead of jumping 2000 km away
+          const sw = _editAllowedBounds.getSouthWest();
+          const ne = _editAllowedBounds.getNorthEast();
+          const clampedLat = Math.max(sw.lat(), Math.min(ne.lat(), center.lat()));
+          const clampedLng = sw.lng() <= ne.lng()
+            ? Math.max(sw.lng(), Math.min(ne.lng(), center.lng()))
+            : center.lng();
+          map.panTo({ lat: clampedLat, lng: clampedLng });
+        } else {
+          map.panTo(_editSafeCenter);
+        }
         LeucenaApp.showToast(LeucenaI18n.t('toast.panWarning'), 'warning', 5000);
+      } else if (isCountryPoly) {
+        _editSafeCenter = center;
       }
     });
+  }
+
+  function isLatLngInsideEditBounds(latLng) {
+    if (!_editAllowedBounds || !latLng) return true;
+    return _editAllowedBounds.contains(latLng);
+  }
+
+  function zoomToCityViewport(viewport, location) {
+    if (!map) return;
+    _cancelPendingCellZoom();
+    if (viewport) {
+      map.fitBounds(viewport);
+      google.maps.event.addListenerOnce(map, 'idle', () => {
+        if (map.getZoom() > 16) map.setZoom(16);
+        if (map.getZoom() < 11) map.setZoom(12);
+      });
+    } else if (location) {
+      map.panTo(location);
+      if (map.getZoom() < 13) map.setZoom(13);
+    }
   }
 
   function releasePanRestriction() {
@@ -2302,7 +2631,7 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     const layerCounts = { crowdmapping: 0, inaturalist: 0, gbif: 0, insthorus: 0, specieslink: 0 };
     let pointsTotal = 0;
     let collabCount = 0;
-    const stateScopedPoints = !!_currentState;
+    const stateScopedPoints = !isOverviewMode();
     for (const entry of Object.values(pointMarkersById)) {
       if (stateScopedPoints && !isPointInLoadedGrid(entry.marker.getPosition())) continue;
       pointsTotal++;
@@ -2566,8 +2895,8 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
 
   function refreshPointVisibility() {
     const viewport = map ? map.getBounds() : null;
-    const brazilOverview = !_currentState;
-    const stateFilter = !!_currentState;
+    const brazilOverview = isOverviewMode();
+    const stateFilter = !isOverviewMode();
     ensureClusterer();
     const visibleEntries = _getVisiblePointEntries(viewport, brazilOverview, stateFilter);
 
@@ -2690,7 +3019,13 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
       map.setCenter(initialCenter);
       map.setZoom(initialZoom);
     } else if (gridBounds) {
-      map.fitBounds(gridBounds);
+      map.fitBounds(_getPreferredBoundsForRegion(_currentState));
+    } else if (_currentState === 'WORLD') {
+      const worldBounds = new google.maps.LatLngBounds(
+        { lat: WORLD_VIEW_BOUNDS.south, lng: WORLD_VIEW_BOUNDS.west },
+        { lat: WORLD_VIEW_BOUNDS.north, lng: WORLD_VIEW_BOUNDS.east }
+      );
+      map.fitBounds(worldBounds);
     } else {
       const brBounds = new google.maps.LatLngBounds(
         { lat: BRAZIL_VIEW_BOUNDS.south, lng: BRAZIL_VIEW_BOUNDS.west },
@@ -2748,6 +3083,12 @@ window.LeucenaMap = (function () { // IIFE: init, grid cells, occurrence points,
     findCellAtPosition,
     isLatLngInsideMappingCell,
     setStateStats,
+    setCountryStats,
+    setCountriesMeta,
+    isOverviewMode,
+    isNonBrazilCountryMode,
+    isLatLngInsideEditBounds,
+    zoomToCityViewport,
     refreshLabelToggleTitleForLang,
     updateFilterCounts,
     selectPoint,

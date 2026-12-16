@@ -100,9 +100,19 @@ async function initDB() {
   try { db.run('ALTER TABLE grid_cells ADD COLUMN grid_id TEXT'); } catch (e) { /* already exists */ }
   try { db.run('ALTER TABLE grid_cells ADD COLUMN numpoints INTEGER DEFAULT 0'); } catch (e) { /* already exists */ }
   try { db.run('ALTER TABLE grid_cells ADD COLUMN state TEXT'); } catch (e) { /* already exists */ }
+  try { db.run("ALTER TABLE grid_cells ADD COLUMN country TEXT DEFAULT 'BRA'"); } catch (e) { /* already exists */ }
+  try { db.run('ALTER TABLE grid_cells ADD COLUMN min_lng REAL'); } catch (e) { /* already exists */ }
+  try { db.run('ALTER TABLE grid_cells ADD COLUMN min_lat REAL'); } catch (e) { /* already exists */ }
+  try { db.run('ALTER TABLE grid_cells ADD COLUMN max_lng REAL'); } catch (e) { /* already exists */ }
+  try { db.run('ALTER TABLE grid_cells ADD COLUMN max_lat REAL'); } catch (e) { /* already exists */ }
   try {
     db.run("UPDATE grid_cells SET state = 'SP' WHERE state IS NULL OR TRIM(COALESCE(state, '')) = ''");
   } catch (e) { /* ignore */ }
+  try {
+    db.run("UPDATE grid_cells SET country = 'BRA' WHERE country IS NULL OR TRIM(COALESCE(country, '')) = ''");
+  } catch (e) { /* ignore */ }
+  try { db.run('CREATE INDEX IF NOT EXISTS idx_grid_cells_country ON grid_cells(country)'); } catch (e) { /* ignore */ }
+  try { db.run('CREATE INDEX IF NOT EXISTS idx_grid_cells_bbox ON grid_cells(min_lng, max_lng, min_lat, max_lat)'); } catch (e) { /* ignore */ }
 
   db.run(`CREATE TABLE IF NOT EXISTS grid_cell_states (
     grid_cell_id INTEGER NOT NULL,
@@ -540,7 +550,7 @@ async function initDB() {
 
   // Auto-seed Brazil-wide grid cells if missing
   try {
-    const nonSPCount = db.exec("SELECT COUNT(*) FROM grid_cells WHERE state != 'SP'");
+    const nonSPCount = db.exec("SELECT COUNT(*) FROM grid_cells WHERE COALESCE(country, 'BRA') = 'BRA' AND state != 'SP'");
     const hasNonSP = nonSPCount.length > 0 && nonSPCount[0].values[0][0] > 100;
     if (!hasNonSP) {
       const seedPath = path.join(__dirname, 'seed-data', 'brazil_grid_non_sp.json');
@@ -626,7 +636,7 @@ async function initDB() {
   try {
     const ptTotal = db.exec('SELECT COUNT(*) FROM occurrence_points');
     const total = ptTotal.length > 0 ? ptTotal[0].values[0][0] : 0;
-    const numpointsCheck = db.exec("SELECT COUNT(*) FROM grid_cells WHERE numpoints > 0 AND state != 'SP'");
+    const numpointsCheck = db.exec("SELECT COUNT(*) FROM grid_cells WHERE COALESCE(country, 'BRA') = 'BRA' AND numpoints > 0 AND state != 'SP'");
     const nonSPWithPoints = numpointsCheck.length > 0 ? numpointsCheck[0].values[0][0] : 0;
     if (total > 0 && nonSPWithPoints < 10) {
       console.log('Migration: recalculating grid cell numpoints...');
@@ -650,7 +660,7 @@ async function initDB() {
         return inside;
       }
 
-      const cellRows = (db.exec('SELECT id, geometry, grid_status FROM grid_cells') || [{}])[0];
+      const cellRows = (db.exec("SELECT id, geometry, grid_status FROM grid_cells WHERE COALESCE(country, 'BRA') = 'BRA'") || [{}])[0];
       if (cellRows && cellRows.values) {
         let updated = 0;
         db.run('BEGIN');
@@ -677,6 +687,101 @@ async function initDB() {
       }
     }
   } catch (e) { console.error('Numpoints migration error:', e.message); }
+
+  // Auto-seed World Countries polygons (non-Brazil; Brazil keeps its unique grid untouched)
+  try {
+    const worldCountRow = db.exec("SELECT COUNT(*) FROM grid_cells WHERE country IS NOT NULL AND country != 'BRA'");
+    const worldCount = worldCountRow.length > 0 ? worldCountRow[0].values[0][0] : 0;
+    const worldSeedPath = path.join(__dirname, 'seed-data', 'world_countries_grid.json');
+    if (worldCount < 100 && fs.existsSync(worldSeedPath)) {
+      console.log('Migration: seeding world countries polygons from Natural Earth...');
+      const { cells } = JSON.parse(fs.readFileSync(worldSeedPath, 'utf8'));
+      const existingIds = new Set(
+        (db.exec('SELECT grid_id FROM grid_cells') || [{}])[0]?.values?.map(r => r[0]) || []
+      );
+      const maxRow = db.exec('SELECT COALESCE(MAX(id), 0) FROM grid_cells');
+      let nextId = (maxRow[0]?.values[0]?.[0] || 0) + 1;
+
+      const allPts = (db.exec('SELECT geometry FROM occurrence_points') || [{}])[0];
+      const ptCoords = [];
+      if (allPts && allPts.values) {
+        for (const row of allPts.values) {
+          const g = JSON.parse(row[0]);
+          ptCoords.push([g.coordinates[0], g.coordinates[1]]);
+        }
+      }
+      function pipRing(px, py, ring) {
+        let inside = false;
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+          const [xi, yi] = ring[i];
+          const [xj, yj] = ring[j];
+          if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) inside = !inside;
+        }
+        return inside;
+      }
+
+      const nowIso = new Date().toISOString();
+      let inserted = 0;
+      db.run('BEGIN');
+      for (const c of cells) {
+        if (!c.country || c.country === 'BRA' || existingIds.has(c.grid_id)) continue;
+        let ptCnt = 0;
+        if (ptCoords.length > 0) {
+          const candidates = ptCoords.filter(p => p[0] >= c.min_lng && p[0] <= c.max_lng && p[1] >= c.min_lat && p[1] <= c.max_lat);
+          if (candidates.length > 0) {
+            const geom = JSON.parse(c.geometry);
+            const rings = geom.coordinates || [];
+            for (const [px, py] of candidates) {
+              if (rings.length > 0 && pipRing(px, py, rings[0])) {
+                let inHole = false;
+                for (let h = 1; h < rings.length; h++) {
+                  if (pipRing(px, py, rings[h])) { inHole = true; break; }
+                }
+                if (!inHole) ptCnt++;
+              }
+            }
+          }
+        }
+        const status = ptCnt > 0 ? 'not_yet_finished' : 'no_points';
+        db.run(
+          'INSERT INTO grid_cells (id, fid, grid_id, geometry, grid_status, numpoints, state, country, min_lng, min_lat, max_lng, max_lat, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [nextId, nextId, c.grid_id, c.geometry, status, ptCnt, c.country, c.country, c.min_lng, c.min_lat, c.max_lng, c.max_lat, nowIso]
+        );
+        db.run('INSERT OR IGNORE INTO grid_cell_states (grid_cell_id, state) VALUES (?, ?)', [nextId, c.country]);
+        existingIds.add(c.grid_id);
+        nextId++;
+        inserted++;
+      }
+      db.run('COMMIT');
+      console.log(`Migration: inserted ${inserted} world country polygons`);
+    }
+  } catch (e) { console.error('World countries seed migration error:', e.message); }
+
+  // Backfill bounding boxes for any grid_cells missing min_lng (fast spatial lookup)
+  try {
+    const missingBbox = db.exec('SELECT id, geometry FROM grid_cells WHERE min_lng IS NULL');
+    if (missingBbox.length > 0 && missingBbox[0].values.length > 0) {
+      db.run('BEGIN');
+      for (const [cId, geomStr] of missingBbox[0].values) {
+        const geom = JSON.parse(geomStr);
+        const rings = geom.type === 'MultiPolygon' ? geom.coordinates.map(p => p[0]) : [geom.coordinates[0]];
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const ring of rings) {
+          for (const pt of ring) {
+            if (pt[0] < minX) minX = pt[0];
+            if (pt[0] > maxX) maxX = pt[0];
+            if (pt[1] < minY) minY = pt[1];
+            if (pt[1] > maxY) maxY = pt[1];
+          }
+        }
+        if (Number.isFinite(minX)) {
+          db.run('UPDATE grid_cells SET min_lng = ?, min_lat = ?, max_lng = ?, max_lat = ? WHERE id = ?', [minX, minY, maxX, maxY, cId]);
+        }
+      }
+      db.run('COMMIT');
+      console.log(`Migration: backfilled bbox for ${missingBbox[0].values.length} grid cells`);
+    }
+  } catch (e) { console.error('Bbox backfill migration error:', e.message); }
 
   // ── ALS / GeoTrees tile processing registry (shared across lab PCs) ──
   // Source of truth for lidar_proc / rgbnir_proc. GPKG in leucaena-earth-utils

@@ -880,6 +880,18 @@
       </div>
       <div class="top-bar-center">
         <span id="selected-cell-info" class="cell-info-badge hidden">Nenhuma célula selecionada</span>
+        <!-- Google Maps City Search (desktop inline pill; mobile compact icon toggle) -->
+        <div id="city-search-wrap" class="city-search-wrap">
+          <button type="button" id="city-search-mobile-btn" class="city-search-mobile-btn" data-i18n-title="citySearch.openTitle" title="Buscar cidade" aria-label="Buscar cidade" aria-expanded="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+          <div id="city-search-box" class="city-search-box">
+            <svg class="city-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="city-search-input" class="city-search-input" data-i18n-placeholder="citySearch.placeholder" placeholder="Buscar cidade..." autocomplete="off" spellcheck="false" aria-label="Buscar cidade">
+            <button type="button" id="city-search-clear" class="city-search-clear hidden" aria-label="Limpar">&times;</button>
+            <div id="city-search-results" class="city-search-results hidden" role="listbox"></div>
+          </div>
+        </div>
       </div>
       <div class="top-bar-right">
         <!-- Deslogado -->
@@ -946,32 +958,85 @@
       <button type="button" id="expansion-strip-close" class="expansion-dismiss">&times;</button>
     </div>
 
-    <!-- State Picker Modal -->
+    <!-- Region / Country Picker Modal -->
     <div id="region-picker-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Escolha uma região">
       <div class="region-picker-card">
         <div class="region-picker-header">
-          <svg class="region-picker-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
-          <h2 class="region-picker-title">Escolha uma região</h2>
+          <svg class="region-picker-icon" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
+          <h2 class="region-picker-title" data-i18n="regionPicker.title">Escolha uma região</h2>
           <button type="button" class="region-picker-close-btn" id="region-picker-close-btn" aria-label="Fechar">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
+        <div class="region-picker-tabs" role="tablist">
+          <button type="button" class="region-picker-tab active" id="region-tab-brazil" role="tab" aria-selected="true">
+            <span class="region-brazil-flag"><svg width="16" height="11" viewBox="0 0 20 14"><rect width="20" height="14" rx="1" fill="#009c3b"/><polygon points="10,1.5 18.5,7 10,12.5 1.5,7" fill="#ffdf00"/><circle cx="10" cy="7" r="2.8" fill="#002776"/></svg></span>
+            <span data-i18n="regionPicker.tabBrazil">Brasil</span>
+          </button>
+          <button type="button" class="region-picker-tab" id="region-tab-world" role="tab" aria-selected="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
+            <span data-i18n="regionPicker.tabWorld">Mundo / Países</span>
+          </button>
+        </div>
         <div class="region-picker-search-wrap">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input type="text" id="region-picker-search" class="region-picker-search" placeholder="Buscar região..." autocomplete="off">
+          <input type="text" id="region-picker-search" class="region-picker-search" data-i18n-placeholder="regionPicker.searchPlaceholder" placeholder="Buscar estado ou país (PT, EN, ES, FR, DE, nativo)..." autocomplete="off">
         </div>
-        <button type="button" class="region-picker-brazil-btn" id="region-picker-brazil-btn">
-          <span class="region-brazil-flag"><svg width="20" height="14" viewBox="0 0 20 14"><rect width="20" height="14" rx="1" fill="#009c3b"/><polygon points="10,1.5 18.5,7 10,12.5 1.5,7" fill="#ffdf00"/><circle cx="10" cy="7" r="2.8" fill="#002776"/></svg></span>
-          <span>Brasil inteiro</span>
-          <svg class="region-brazil-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
-        </button>
-        <div id="region-picker-grid" class="region-picker-grid"></div>
+        <!-- Brazil scope panel (unchanged behavior for Brazil) -->
+        <div id="region-picker-brazil-panel" class="region-picker-panel">
+          <button type="button" class="region-picker-brazil-btn" id="region-picker-brazil-btn">
+            <span class="region-brazil-flag"><svg width="20" height="14" viewBox="0 0 20 14"><rect width="20" height="14" rx="1" fill="#009c3b"/><polygon points="10,1.5 18.5,7 10,12.5 1.5,7" fill="#ffdf00"/><circle cx="10" cy="7" r="2.8" fill="#002776"/></svg></span>
+            <span data-i18n="regionPicker.wholeBrazil">Brasil inteiro</span>
+            <svg class="region-brazil-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+          <div id="region-picker-grid" class="region-picker-grid"></div>
+        </div>
+        <!-- World / Countries scope panel -->
+        <div id="region-picker-world-panel" class="region-picker-panel hidden">
+          <button type="button" class="region-picker-brazil-btn" id="region-picker-world-btn">
+            <span class="region-world-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg></span>
+            <span data-i18n="regionPicker.wholeWorld">Mundo inteiro</span>
+            <svg class="region-brazil-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+          <div id="region-picker-countries-grid" class="region-picker-grid"></div>
+        </div>
         <div class="region-picker-footer">
           <button type="button" class="btn region-picker-geo-btn" id="region-picker-geo-btn">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/><circle cx="12" cy="12" r="9"/></svg>
-            Usar minha localização
+            <span data-i18n="regionPicker.useLocation">Usar minha localização</span>
           </button>
         </div>
+      </div>
+    </div>
+
+    <!-- First-Time Visitor Outside Brazil Modal -->
+    <div id="world-welcome-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Escolha onde começar">
+      <div class="region-picker-card world-welcome-card">
+        <div class="region-picker-header">
+          <svg class="region-picker-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
+          <h2 class="region-picker-title" data-i18n="worldWelcome.title">Bem-vindo ao leucaena.earth</h2>
+          <button type="button" class="region-picker-close-btn" id="world-welcome-close-btn" aria-label="Fechar">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <p class="world-welcome-subtitle" id="world-welcome-subtitle" data-i18n="worldWelcome.subtitle">Escolha se deseja explorar seu país ou visualizar o mundo inteiro:</p>
+        <div class="world-welcome-quick-actions">
+          <button type="button" class="btn btn-primary world-welcome-primary-btn hidden" id="world-welcome-my-country-btn">
+            <span class="world-welcome-btn-code" id="world-welcome-my-country-code"></span>
+            <span id="world-welcome-my-country-label"></span>
+          </button>
+          <button type="button" class="region-picker-brazil-btn world-welcome-world-btn" id="world-welcome-world-btn">
+            <span class="region-world-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg></span>
+            <span data-i18n="regionPicker.wholeWorld">Mundo inteiro</span>
+            <svg class="region-brazil-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
+        <div class="world-welcome-or" data-i18n="worldWelcome.orSearch">Ou digite qualquer país</div>
+        <div class="region-picker-search-wrap">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" id="world-welcome-search" class="region-picker-search" data-i18n-placeholder="worldWelcome.searchPlaceholder" placeholder="Digite o país (PT, EN, ES, FR, DE ou língua materna)..." autocomplete="off">
+        </div>
+        <div id="world-welcome-results" class="world-welcome-results"></div>
       </div>
     </div>
 

@@ -576,7 +576,8 @@ window.LeucenaDrawing = (function () {
     const qcStatus = props.qc_status || 'unreviewed';
     const style = getPolyStyle(creatorRole, qcStatus);
     const currentState = typeof LeucenaMap.getCurrentState === 'function' ? LeucenaMap.getCurrentState() : null;
-    const visible = currentState && LeucenaMap.getShowPolygons() && shouldShowPoly(creatorRole, qcStatus);
+    const isOverview = !currentState || currentState === 'WORLD';
+    const visible = !isOverview && LeucenaMap.getShowPolygons() && shouldShowPoly(creatorRole, qcStatus);
 
     const poly = new google.maps.Polygon({
       paths: paths,
@@ -2057,8 +2058,8 @@ window.LeucenaDrawing = (function () {
     const map = LeucenaMap.getMap();
     const viewport = map ? map.getBounds() : null;
     const currentState = typeof LeucenaMap.getCurrentState === 'function' ? LeucenaMap.getCurrentState() : null;
-    const brazilOverview = !currentState;
-    const loadedCells = currentState ? LeucenaMap.getGridData() : null;
+    const brazilOverview = !currentState || currentState === 'WORLD';
+    const loadedCells = !brazilOverview ? LeucenaMap.getGridData() : null;
     const hasEditFilter = typeof LeucenaMap.isEditNeighborOrSelf === 'function';
     for (const [id, entry] of Object.entries(drawnPolygons)) {
       if (brazilOverview) {
@@ -2458,7 +2459,7 @@ window.LeucenaDrawing = (function () {
   function polygonCountsInLoadedState() {
     const empty = { member: 0, contributor: 0, total: 0, qc: { unreviewed: 0, flagged: 0, rejected: 0, approved: 0 } };
     const stateActive = typeof LeucenaMap !== 'undefined' && LeucenaMap.getCurrentState && LeucenaMap.getCurrentState();
-    if (!stateActive) return empty;
+    if (!stateActive || stateActive === 'WORLD') return empty;
     const loaded = LeucenaMap.getGridData && LeucenaMap.getGridData();
     if (!loaded) return empty;
     let member = 0;
@@ -2569,14 +2570,15 @@ window.LeucenaDrawing = (function () {
     const globalShow = LeucenaMap.getShowPolygons();
     const viewport = map ? map.getBounds() : null;
     const stateActive = typeof LeucenaMap.getCurrentState === 'function' && LeucenaMap.getCurrentState();
-    const loadedCells = stateActive ? LeucenaMap.getGridData() : null;
+    const isRegionLoaded = !!stateActive && stateActive !== 'WORLD';
+    const loadedCells = isRegionLoaded ? LeucenaMap.getGridData() : null;
     for (const [id, entry] of Object.entries(drawnPolygons)) {
       if (!entry.areaLabel) continue;
       const crole = entry.data.created_by_role || 'contributor';
       const qcStatus = entry.data.qc_status || 'unreviewed';
       const inView = !viewport || !polyBounds[id] || viewport.intersects(polyBounds[id]);
-      const inState = !stateActive || (entry.data.grid_cell_id && loadedCells && loadedCells[entry.data.grid_cell_id]);
-      const show = visible && globalShow && shouldShowPoly(crole, qcStatus) && inView && inState;
+      const inState = !isRegionLoaded || (entry.data.grid_cell_id && loadedCells && loadedCells[entry.data.grid_cell_id]);
+      const show = visible && isRegionLoaded && globalShow && shouldShowPoly(crole, qcStatus) && inView && inState;
       entry.areaLabel.setMap(show ? map : null);
     }
   }
