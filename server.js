@@ -1366,12 +1366,69 @@ function feiraMarks(order) {
   if (!order.marks || typeof order.marks !== 'object' || Array.isArray(order.marks)) order.marks = {};
   return order.marks;
 }
+function feiraHarvest() {
+  const raw = feiraReadKey('harvest', {});
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+function feiraDemand(orders, productId) {
+  return orders.reduce((sum, order) => {
+    if (feiraStageOf(order) === 'entregue') return sum;
+    const item = (order.items || []).find((entry) => entry.id === productId);
+    return sum + (item ? Number(item.qty) || 0 : 0);
+  }, 0);
+}
+function feiraSplit(order, item) {
+  const qty = Number(item.qty) || 0;
+  const mark = (order.marks || {})[item.id];
+  if (mark && typeof mark === 'object') {
+    let s = Math.max(0, Math.round(Number(mark.s) || 0));
+    let f = Math.max(0, Math.round(Number(mark.f) || 0));
+    if (s + f > qty) {
+      s = Math.min(s, qty);
+      f = qty - s;
+    }
+    return { s, f, done: qty > 0 && s + f === qty };
+  }
+  if (mark === 'separado') return { s: qty, f: 0, done: qty > 0 };
+  if (mark === 'falta') return { s: 0, f: qty, done: qty > 0 };
+  return { s: 0, f: 0, done: false };
+}
+function feiraHave(orders, productId) {
+  const row = feiraHarvest()[productId] || {};
+  if (!row.on) return 0;
+  const demand = feiraDemand(orders, productId);
+  return Math.max(0, Math.min(demand, Math.round(Number(row.have) || 0)));
+}
+function feiraUsed(orders, productId, exceptId) {
+  return orders.reduce((sum, order) => {
+    if (order.id === exceptId) return sum;
+    if (!['entregar', 'entrega'].includes(feiraStageOf(order))) return sum;
+    const item = (order.items || []).find((entry) => entry.id === productId);
+    return sum + (item ? feiraSplit(order, item).s : 0);
+  }, 0);
+}
+function feiraApplySplit(orders, order, item, mode) {
+  const qty = Number(item.qty) || 0;
+  const room = Math.max(0, feiraHave(orders, item.id) - feiraUsed(orders, item.id, order.id));
+  let s = 0;
+  let f = 0;
+  if (mode === 'separado') {
+    s = Math.min(qty, room);
+    f = qty - s;
+  } else if (mode === 'falta') {
+    f = qty;
+  }
+  const marks = feiraMarks(order);
+  if (!s && !f) delete marks[item.id];
+  else marks[item.id] = { s, f };
+  return { s, f, short: mode === 'separado' && s < qty };
+}
 function feiraTriageView(order) {
-  const marks = order.marks || {};
   const address = order.address || {};
   return {
     id: order.id,
     number: order.number,
+    buyerId: order.buyerId || '',
     status: order.status,
     stage: feiraStageOf(order),
     total: order.total,
@@ -1387,32 +1444,43 @@ function feiraTriageView(order) {
       district: address.district || '',
       complement: address.complement || '',
     },
-    items: (order.items || []).map((item) => ({
-      id: item.id,
-      name: item.name,
-      unit: item.unit,
-      qty: item.qty,
-      line: item.line,
-      mark: marks[item.id] || '',
-    })),
+    items: (order.items || []).map((item) => {
+      const split = feiraSplit(order, item);
+      return {
+        id: item.id,
+        name: item.name,
+        unit: item.unit,
+        qty: item.qty,
+        line: item.line,
+        separado: split.s,
+        falta: split.f,
+        mark: !split.done ? '' : (split.s && !split.f ? 'separado' : (!split.s && split.f ? 'falta' : 'parcial')),
+      };
+    }),
+  };
+}
+function feiraTriagePayload(orders) {
+  return {
+    ok: true,
+    orders: orders.filter((order) => feiraStageOf(order) !== 'entregue').map(feiraTriageView),
+    harvest: feiraHarvest(),
   };
 }
 function feiraOrderReady(order, stage) {
   const items = order.items || [];
   if (!items.length) return false;
-  const marks = order.marks || {};
-  if (stage === 'separar') return items.every((item) => marks[item.id] === 'mao');
-  if (stage === 'entregar') return items.every((item) => marks[item.id] === 'separado' || marks[item.id] === 'falta');
+  if (stage === 'separar') {
+    const book = feiraHarvest();
+    return items.every((item) => book[item.id] && book[item.id].on);
+  }
+  if (stage === 'entregar') return items.every((item) => feiraSplit(order, item).done);
   return false;
 }
 
 app.get('/feira/api/triage', (req, res) => {
   const buyer = feiraBuyerFromReq(req);
   if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca vê a triagem.' });
-  const orders = feiraOrders()
-    .filter((order) => feiraStageOf(order) !== 'entregue')
-    .map(feiraTriageView);
-  res.json({ orders });
+  res.json(feiraTriagePayload(feiraOrders()));
 });
 
 app.post('/feira/api/triage', (req, res) => {
@@ -1421,26 +1489,37 @@ app.post('/feira/api/triage', (req, res) => {
   const body = req.body || {};
   const op = feiraClip(body.op, 20);
   const orders = feiraOrders();
-  if (op === 'pick') {
+  if (op === 'stock') {
     const productId = feiraClip(body.productId, 80);
-    if (!productId) return res.status(400).json({ error: 'Falta o produto.' });
+    const demand = feiraDemand(orders, productId);
+    if (!productId || !demand) return res.status(400).json({ error: 'Esse produto não está nas encomendas.' });
+    const book = feiraHarvest();
+    book[productId] = {
+      have: Math.max(0, Math.min(demand, Math.round(Number(body.have) || 0))),
+      on: Boolean(body.on),
+    };
+    feiraWriteKey('harvest', book);
+  } else if (op === 'stock-all') {
     const on = Boolean(body.on);
+    const book = {};
+    const ids = new Set();
     for (const order of orders) {
-      if (feiraStageOf(order) !== 'separar') continue;
-      if (!(order.items || []).some((item) => item.id === productId)) continue;
-      const marks = feiraMarks(order);
-      if (on) marks[productId] = 'mao';
-      else delete marks[productId];
+      if (feiraStageOf(order) === 'entregue') continue;
+      for (const item of order.items || []) ids.add(item.id);
     }
+    for (const id of ids) book[id] = { have: on ? feiraDemand(orders, id) : 0, on };
+    feiraWriteKey('harvest', book);
   } else if (op === 'line') {
     const order = orders.find((entry) => entry.id === body.orderId);
     if (!order || feiraStageOf(order) !== 'entregar') return res.status(404).json({ error: 'Cesta não está em A entregar.' });
-    const itemId = feiraClip(body.itemId, 80);
-    if (!(order.items || []).some((item) => item.id === itemId)) return res.status(400).json({ error: 'Item inválido.' });
+    const item = (order.items || []).find((entry) => entry.id === feiraClip(body.itemId, 80));
+    if (!item) return res.status(400).json({ error: 'Item inválido.' });
     const mark = body.mark === 'separado' || body.mark === 'falta' ? body.mark : '';
-    const marks = feiraMarks(order);
-    if (mark) marks[itemId] = mark;
-    else delete marks[itemId];
+    feiraApplySplit(orders, order, item, mark);
+  } else if (op === 'pack-all') {
+    const order = orders.find((entry) => entry.id === body.orderId);
+    if (!order || feiraStageOf(order) !== 'entregar') return res.status(404).json({ error: 'Cesta não está em A entregar.' });
+    for (const item of order.items || []) feiraApplySplit(orders, order, item, 'separado');
   } else if (op === 'advance') {
     const ids = new Set(Array.isArray(body.orderIds) ? body.orderIds.map((id) => String(id)) : []);
     if (!ids.size) return res.status(400).json({ error: 'Nenhuma cesta pronta.' });
@@ -1469,7 +1548,7 @@ app.post('/feira/api/triage', (req, res) => {
   }
   feiraWriteKey('orders', orders);
   persist();
-  res.json({ ok: true, orders: orders.filter((order) => feiraStageOf(order) !== 'entregue').map(feiraTriageView) });
+  res.json(feiraTriagePayload(orders));
 });
 
 const FEIRA_LAB_IDS = ['teste', 'teste1', 'teste2', 'teste3', 'teste4', 'teste5'];

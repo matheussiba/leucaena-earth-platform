@@ -173,7 +173,8 @@ button { cursor: pointer; }
 #orders-btn[hidden],
 #orders-screen[hidden],
 #week-nav[hidden],
-#lab-nav[hidden] { display: none !important; }
+#lab-nav[hidden],
+#triage-confirm[hidden] { display: none !important; }
 .search-clear:hover { background: var(--sand); color: var(--ink); }
 
 .header-actions {
@@ -1559,6 +1560,72 @@ body.is-account .site-footer { display: none; }
   font-weight: 700;
 }
 .order-block a { color: var(--olive); }
+.order-block a.btn-primary,
+a.week-map {
+  color: #F7F4EE;
+  background: var(--olive);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  height: auto;
+  margin-top: 14px;
+  padding: 12px 22px;
+  line-height: 1.2;
+  text-decoration: none;
+  box-sizing: border-box;
+}
+.pick-line { display: grid; gap: 8px; }
+.pick-have {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+.pick-have input {
+  width: 72px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--sand-line);
+  background: #fff;
+  padding: 0 8px;
+  color: var(--ink);
+  font-size: 16px;
+}
+.pick-have em { font-style: normal; color: var(--clay); }
+.pick-line.is-on .pick-row { background: #E4E1D8; }
+.pick-line.is-on .pick-row strong,
+.pick-line.is-on .pick-row em,
+.pick-line.is-on .pick-row small { color: #8A8478; }
+.pack-list li.is-separated strong { text-decoration: line-through; color: #8A8478; }
+.pack-list li.is-missing strong,
+.pack-list li.is-missing em,
+.pack-list li.is-missing b { color: #8A8478; }
+.pack-list li small { display: block; color: var(--clay); font-size: 12px; }
+.triage-fold {
+  margin-top: 18px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sand-line);
+}
+.triage-fold summary {
+  cursor: pointer;
+  font-family: var(--serif);
+  color: var(--olive);
+  font-size: 28px;
+  padding: 8px 0;
+}
+.triage-fold summary:focus { outline: 2px solid var(--olive); outline-offset: 3px; }
+#triage-confirm { z-index: 80; }
+#triage-confirm h3 {
+  font-family: var(--serif);
+  color: var(--olive);
+  font-size: 28px;
+  margin: 0 0 8px;
+}
+#triage-confirm p { color: var(--muted); margin: 0 0 16px; }
+#triage-confirm .basket-actions { justify-content: flex-end; }
 @media (max-width: 720px) {
   .triage-bar a { font-size: 13px; padding: 6px 10px; gap: 4px; }
   .pack-list li { grid-template-columns: 1fr; }

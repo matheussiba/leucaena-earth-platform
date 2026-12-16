@@ -349,6 +349,7 @@ const state = {
   ordersAdmin: false,
   triageStep: 'separar',
   triageOrders: [],
+  harvest: {},
   labPeople: [],
   labGreens: 11,
 };
@@ -1202,32 +1203,43 @@ function groupByCity(orders) {
     return a.city.localeCompare(b.city, 'pt');
   });
 }
+function itemSplit(item) {
+  const qty = Number(item.qty) || 0;
+  const s = Math.max(0, Number(item.separado) || 0);
+  const f = Math.max(0, Number(item.falta) || 0);
+  if (item.separado != null || item.falta != null) return { s, f, done: qty > 0 && s + f === qty };
+  if (item.mark === 'separado') return { s: qty, f: 0, done: qty > 0 };
+  if (item.mark === 'falta') return { s: 0, f: qty, done: qty > 0 };
+  return { s: 0, f: 0, done: false };
+}
 function stageReady(order) {
   if (!order.items.length) return false;
-  if (order.stage === 'separar') return order.items.every((item) => item.mark === 'mao');
-  if (order.stage === 'entregar') return order.items.every((item) => item.mark === 'separado' || item.mark === 'falta');
+  if (order.stage === 'separar') return order.items.every((item) => state.harvest[item.id] && state.harvest[item.id].on);
+  if (order.stage === 'entregar') return order.items.every((item) => itemSplit(item).done);
   return false;
 }
 function basketValue(order) {
-  const missing = order.items.some((item) => item.mark === 'falta');
-  if (!missing) return Number(order.total) || 0;
-  const selected = order.items.filter((item) => item.mark === 'separado').reduce((sum, item) => sum + Number(item.line || 0), 0);
-  return Math.round((selected + Number(order.freight || 0)) * 100) / 100;
+  const splits = order.items.map(itemSplit);
+  if (splits.every((split, index) => split.s === Number(order.items[index].qty) && !split.f)) return Number(order.total) || 0;
+  const selected = order.items.reduce((sum, item, index) => {
+    const qty = Number(item.qty) || 1;
+    return sum + (Number(item.line) || 0) * (splits[index].s / qty);
+  }, 0);
+  const freight = splits.some((split) => split.f > 0) ? Number(order.freight) || 0 : 0;
+  return Math.round((selected + freight) * 100) / 100;
 }
 function basketMessage(order) {
   const address = order.address || {};
-  const selected = order.items.filter((item) => item.mark === 'separado');
-  const missing = order.items.filter((item) => item.mark === 'falta');
   const lines = [`Olá, ${address.name}. Cesta #${order.number} da Raiz da Mantiqueira.`, '', 'Selecionado:'];
-  if (selected.length) {
-    selected.forEach((item) => lines.push(`- ${item.qty} × ${item.name} (${item.unit}) — ${brl.format(item.line)}`));
-  } else {
-    lines.push('- Nenhum item separado.');
-  }
-  if (missing.length) {
-    lines.push('', 'Em falta:');
-    missing.forEach((item) => lines.push(`- ${item.qty} × ${item.name} (${item.unit})`));
-  }
+  const selected = [];
+  const missing = [];
+  order.items.forEach((item) => {
+    const split = itemSplit(item);
+    if (split.s) selected.push(`- ${split.s} × ${item.name} (${item.unit}) — ${brl.format((Number(item.line) || 0) * (split.s / (Number(item.qty) || 1)))}`);
+    if (split.f) missing.push(`- ${split.f} × ${item.name} (${item.unit})`);
+  });
+  lines.push(selected.length ? selected.join('\n') : '- Nenhum item separado.');
+  if (missing.length) lines.push('', 'Em falta:', missing.join('\n'));
   lines.push('', `Valor: ${brl.format(basketValue(order))}`);
   return lines.join('\n');
 }
@@ -1252,61 +1264,95 @@ function triageBar(step) {
     `<a href="#${id}" class="${step === id ? 'is-on' : ''}"${step === id ? ' aria-current="step"' : ''}><span>${index + 1}</span> ${label} <em>${counts[id]}</em></a>`
   )).join('')}</nav>`;
 }
-function renderSeparar(orders) {
+function openHarvestOrders() {
+  return (state.triageOrders || []).filter((order) => order.stage !== 'entregue');
+}
+function renderSeparar() {
+  const orders = openHarvestOrders();
   if (!orders.length) return '<p class="orders-empty">Nenhuma encomenda para separar.</p>';
   const compiled = new Map();
   orders.forEach((order) => {
     order.items.forEach((item) => {
-      const row = compiled.get(item.id) || {
-        id: item.id, name: item.name, unit: item.unit, qty: 0, people: [], inHand: true,
-      };
+      const row = compiled.get(item.id) || { id: item.id, name: item.name, unit: item.unit, qty: 0, people: [] };
       row.qty += Number(item.qty) || 0;
-      row.people.push((order.address && order.address.name) || order.number);
-      if (item.mark !== 'mao') row.inHand = false;
+      const who = (order.address && order.address.name) || order.number;
+      if (!row.people.includes(who)) row.people.push(who);
       compiled.set(item.id, row);
     });
   });
   const rows = [...compiled.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt'));
-  const ready = orders.every(stageReady);
-  return `<ul class="pick-list">${rows.map((row) => `<li>
+  const pending = orders.filter((order) => order.stage === 'separar');
+  const ready = pending.length > 0 && pending.every(stageReady);
+  const list = rows.map((row) => {
+    const saved = state.harvest[row.id];
+    const on = Boolean(saved && saved.on);
+    const have = saved ? Math.max(0, Math.min(row.qty, Number(saved.have) || 0)) : row.qty;
+    const gap = row.qty - have;
+    return `<li class="pick-line${on ? ' is-on' : ''}" data-pick-row="${esc(row.id)}">
       <label class="pick-row">
-        <input type="checkbox" data-pick="${esc(row.id)}"${row.inHand ? ' checked' : ''} />
+        <input type="checkbox" data-pick="${esc(row.id)}"${on ? ' checked' : ''} />
         <span>
           <strong>${esc(row.qty)} × ${esc(row.name)}</strong>
           <em>${esc(row.unit)} · ${row.people.length} ${row.people.length === 1 ? 'cesta' : 'cestas'}</em>
           <small>${esc(row.people.join(', '))}</small>
         </span>
       </label>
-    </li>`).join('')}</ul>
+      <label class="pick-have">Tenho
+        <input type="number" data-have="${esc(row.id)}" min="0" max="${row.qty}" value="${have}" inputmode="numeric" />
+        <em data-short>${gap > 0 ? `Falta ${gap}` : ''}</em>
+      </label>
+    </li>`;
+  }).join('');
+  const note = pending.length
+    ? 'Marque o item quando a contagem estiver certa. Ele fica cinza. O botão só segue com todos os itens das cestas que ainda estão nesta etapa. A lista continua aqui depois, para você ajustar se chegar mais produto.'
+    : 'As cestas já seguiram. A contagem fica nesta aba: se chegar mais muda, é aqui que a quantidade em mãos aumenta.';
+  return `<div class="lab-actions">
+      <button type="button" class="btn-ghost" data-pick-all>Selecionar todos</button>
+      <button type="button" class="btn-ghost" data-pick-none>Apagar todos</button>
+    </div>
+    <ul class="pick-list">${list}</ul>
     <button type="button" class="btn-primary" data-advance-ready ${ready ? '' : 'disabled'}>Tudo OK — seguir para A entregar</button>
-    ${ready ? '' : '<p class="repeat-note">Marque o que já foi colhido e está em mãos. A cesta só segue quando todos os itens dela estiverem marcados.</p>'}`;
+    <p class="repeat-note">${note}</p>`;
+}
+function lineFace(item) {
+  const split = itemSplit(item);
+  const qty = Number(item.qty) || 0;
+  let cls = '';
+  if (split.s === qty && qty > 0) cls = 'is-separated';
+  else if (split.f === qty && !split.s) cls = 'is-missing';
+  else if (split.s > 0 && split.f > 0) cls = 'is-partial';
+  const note = split.s && split.f ? `<small>${split.s} separado · ${split.f} em falta</small>` : '';
+  return { cls, note, split };
+}
+function basketInner(order) {
+  const address = order.address || {};
+  const ready = stageReady(order);
+  return `<header>
+      <h4>${esc(address.name || 'Cliente')}</h4>
+      <p>#${esc(order.number)}${address.phone ? ` · ${esc(address.phone)}` : ''}</p>
+    </header>
+    <ul class="pack-list">${order.items.map((item) => {
+      const face = lineFace(item);
+      return `<li class="${face.cls}">
+        <span><strong>${esc(item.qty)} × ${esc(item.name)}</strong> <em>${esc(item.unit)}</em> <b>${brl.format(item.line)}</b>${face.note}</span>
+        <label><input type="checkbox" data-pack="${esc(order.id)}" data-item="${esc(item.id)}"${face.split.s > 0 && !face.split.f ? ' checked' : ''} /> Separado</label>
+        <label><input type="checkbox" data-miss="${esc(order.id)}" data-item="${esc(item.id)}"${face.split.f > 0 && !face.split.s ? ' checked' : ''} /> Faltou</label>
+      </li>`;
+    }).join('')}</ul>
+    <p class="basket-value">Valor: ${brl.format(basketValue(order))}</p>
+    <div class="basket-actions">
+      <button type="button" class="btn-ghost" data-pack-all="${esc(order.id)}">Tudo separado</button>
+      <button type="button" class="btn-ghost" data-copy="${esc(order.id)}">Copiar mensagem</button>
+      <button type="button" class="btn-primary" data-advance="${esc(order.id)}"${ready ? '' : 'disabled'}>Cesta OK</button>
+    </div>`;
 }
 function renderEntregar(orders) {
-  if (!orders.length) return '<p class="orders-empty">Nenhuma cesta aqui. Elas chegam quando tudo da etapa A separar está em mãos.</p>';
+  if (!orders.length) return '<p class="orders-empty">Nenhuma cesta aqui. Elas chegam quando a contagem de A separar segue para esta etapa.</p>';
   const readyCount = orders.filter(stageReady).length;
   const cities = groupByCity(orders).map((city) => `
     <section class="city-block">
       <h3>${esc(city.city)}${city.state ? ` · ${esc(city.state)}` : ''} <span>${city.orders.length} ${city.orders.length === 1 ? 'cesta' : 'cestas'}</span></h3>
-      ${city.orders.map((order) => {
-        const address = order.address || {};
-        const ready = stageReady(order);
-        return `<article class="basket">
-          <header>
-            <h4>${esc(address.name || 'Cliente')}</h4>
-            <p>#${esc(order.number)}${address.phone ? ` · ${esc(address.phone)}` : ''}</p>
-          </header>
-          <ul class="pack-list">${order.items.map((item) => `<li>
-            <span><strong>${esc(item.qty)} × ${esc(item.name)}</strong> <em>${esc(item.unit)}</em> <b>${brl.format(item.line)}</b></span>
-            <label><input type="checkbox" data-pack="${esc(order.id)}" data-item="${esc(item.id)}"${item.mark === 'separado' ? ' checked' : ''} /> Separado</label>
-            <label><input type="checkbox" data-miss="${esc(order.id)}" data-item="${esc(item.id)}"${item.mark === 'falta' ? ' checked' : ''} /> Faltou</label>
-          </li>`).join('')}</ul>
-          <p class="basket-value">Valor: ${brl.format(basketValue(order))}</p>
-          <div class="basket-actions">
-            <button type="button" class="btn-ghost" data-copy="${esc(order.id)}">Copiar mensagem</button>
-            <button type="button" class="btn-primary" data-advance="${esc(order.id)}"${ready ? '' : 'disabled'}>Cesta OK</button>
-          </div>
-        </article>`;
-      }).join('')}
+      ${city.orders.map((order) => `<article class="basket" data-basket="${esc(order.id)}">${basketInner(order)}</article>`).join('')}
     </section>`).join('');
   const allReady = readyCount === orders.length;
   return `${cities}
@@ -1319,7 +1365,7 @@ function renderEntrega(orders) {
       <legend><label><input type="checkbox" data-city checked /> ${esc(city.city)}${city.state ? ` · ${esc(city.state)}` : ''}</label></legend>
       ${city.orders.map((order) => {
         const address = order.address || {};
-        const missing = order.items.filter((item) => item.mark === 'falta');
+        const missing = order.items.filter((item) => itemSplit(item).f > 0);
         return `<label class="stop-row">
           <input type="checkbox" data-stop="${esc(order.id)}" checked />
           <span>
@@ -1337,12 +1383,25 @@ function renderEntrega(orders) {
       <span><strong>${esc(address.name || 'Cliente')}</strong> <em>#${esc(order.number)} · ${esc(address.city || '')}</em></span>
     </label>`;
   }).join('');
-  return `<p>Escolha as cidades ou só alguns clientes. A rota sai de Aiuruoca e o Google reordena as paradas para encurtar o caminho.</p>
-    ${cities}
-    <button type="button" class="btn-primary" id="build-route">Gerar rota</button>
-    <div id="route-result"></div>
-    <p class="order-kicker">Quem já recebeu</p>
-    <div class="deliver-list">${delivered}</div>`;
+  return `<details class="triage-fold" open>
+      <summary>Rota</summary>
+      <p>Escolha as cidades ou só alguns clientes. A rota sai de Aiuruoca e o Google reordena as paradas para encurtar o caminho. Dois pedidos da mesma pessoa, no mesmo número, viram uma parada só.</p>
+      ${cities}
+      <button type="button" class="btn-primary" id="build-route">Gerar rota</button>
+      <div id="route-result"></div>
+    </details>
+    <details class="triage-fold">
+      <summary>Quem já recebeu</summary>
+      <div class="deliver-list">${delivered}</div>
+    </details>`;
+}
+function personStopKey(order) {
+  const address = order.address || {};
+  const city = norm(address.city || '');
+  const number = String(address.number || '').replace(/\D/g, '');
+  const name = norm(address.name || '');
+  if (name && city && number) return `${name}|${city}|${number}`;
+  return `order:${order.id}`;
 }
 function paintRouteResult(ids) {
   const box = document.getElementById('route-result');
@@ -1358,12 +1417,26 @@ function paintRouteResult(ids) {
     box.innerHTML = '<p class="repeat-note">Escolha ao menos um cliente.</p>';
     return;
   }
-  const addresses = chosen.map(routeAddress);
+  const groups = [];
+  const seen = new Map();
+  chosen.forEach((order) => {
+    const key = personStopKey(order);
+    if (!seen.has(key)) {
+      seen.set(key, groups.length);
+      groups.push([order]);
+    } else groups[seen.get(key)].push(order);
+  });
+  const addresses = groups.map((group) => group.slice().sort((a, b) => routeAddress(b).length - routeAddress(a).length)[0]).map(routeAddress);
   const url = mapsRouteUrl(addresses);
-  const stops = [`<li><span>1</span>Aiuruoca, MG</li>`].concat(chosen.map((order, index) => (
-    `<li><span>${index + 2}</span><strong>${esc((order.address && order.address.name) || 'Cliente')}</strong> ${esc(routeAddress(order))}</li>`
-  ))).join('');
+  const stops = [`<li><span>1</span>Aiuruoca, MG</li>`].concat(groups.map((group, index) => {
+    const sample = group.slice().sort((a, b) => routeAddress(b).length - routeAddress(a).length)[0];
+    const name = (sample.address && sample.address.name) || 'Cliente';
+    const numbers = group.map((order) => `#${order.number}`).join(', ');
+    return `<li><span>${index + 2}</span><strong>${esc(name)}</strong> ${esc(numbers)} · ${esc(routeAddress(sample))}</li>`;
+  })).join('');
+  const merged = groups.some((group) => group.length > 1);
   box.innerHTML = `<ol class="week-stops">${stops}</ol>
+    ${merged ? '<p class="repeat-note">Pedidos da mesma pessoa, no mesmo número, entraram na mesma parada.</p>' : ''}
     <a class="btn-primary week-map" href="${esc(url)}" target="_blank" rel="noopener">Abrir rota no Google Maps</a>`;
 }
 async function triagePost(body) {
@@ -1375,25 +1448,105 @@ async function triagePost(body) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Não foi possível atualizar a triagem.');
   if (Array.isArray(data.orders)) state.triageOrders = data.orders;
+  if (data.harvest && typeof data.harvest === 'object') state.harvest = data.harvest;
   return data;
+}
+function refreshBasket(orderId) {
+  const order = (state.triageOrders || []).find((entry) => entry.id === orderId);
+  const article = document.querySelector(`[data-basket="${orderId}"]`);
+  if (order && article) article.innerHTML = basketInner(order);
+}
+function paintShort(row) {
+  if (!row) return;
+  const have = row.querySelector('[data-have]');
+  const short = row.querySelector('[data-short]');
+  if (!have || !short) return;
+  const max = Number(have.max) || 0;
+  const value = Math.max(0, Math.min(max, Math.round(Number(have.value) || 0)));
+  if (Number(have.value) !== value) have.value = String(value);
+  short.textContent = value < max ? `Falta ${max - value}` : '';
+}
+function refreshSepararButton() {
+  const button = document.querySelector('[data-advance-ready]');
+  if (!button || state.triageStep !== 'separar') return;
+  const pending = triageOrders('separar');
+  if (!pending.length) {
+    button.disabled = true;
+    return;
+  }
+  const on = new Set([...document.querySelectorAll('[data-pick]:checked')].map((el) => el.dataset.pick));
+  button.disabled = !pending.every((order) => order.items.every((item) => on.has(item.id)));
+}
+const stockTimers = new Map();
+function scheduleStock(input) {
+  const id = input.dataset.have;
+  const row = input.closest('[data-pick-row]');
+  const on = Boolean(row && row.querySelector('[data-pick]') && row.querySelector('[data-pick]').checked);
+  const have = Number(input.value) || 0;
+  window.clearTimeout(stockTimers.get(id));
+  stockTimers.set(id, window.setTimeout(() => {
+    triagePost({ op: 'stock', productId: id, on, have }).catch((err) => toast(err.message || 'Não atualizou.'));
+  }, 280));
+}
+function askTriage(title, text) {
+  const modal = document.getElementById('triage-confirm');
+  document.getElementById('triage-confirm-title').textContent = title;
+  document.getElementById('triage-confirm-text').textContent = text;
+  modal.hidden = false;
+  const cancel = document.getElementById('triage-confirm-cancel');
+  const ok = document.getElementById('triage-confirm-ok');
+  cancel.focus();
+  return new Promise((resolve) => {
+    const finish = (value) => {
+      modal.hidden = true;
+      cancel.removeEventListener('click', onCancel);
+      ok.removeEventListener('click', onOk);
+      modal.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onKey);
+      resolve(value);
+    };
+    const onCancel = () => finish(false);
+    const onOk = () => finish(true);
+    const onBackdrop = (e) => { if (e.target === modal) finish(false); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); finish(false); } };
+    cancel.addEventListener('click', onCancel);
+    ok.addEventListener('click', onOk);
+    modal.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onKey);
+  });
+}
+function applyPickAll(on) {
+  document.querySelectorAll('[data-pick-row]').forEach((row) => {
+    row.classList.toggle('is-on', on);
+    const box = row.querySelector('[data-pick]');
+    const have = row.querySelector('[data-have]');
+    if (box) box.checked = on;
+    if (have) have.value = on ? have.max : '0';
+    paintShort(row);
+  });
+  refreshSepararButton();
+  triagePost({ op: 'stock-all', on }).catch((err) => toast(err.message || 'Não atualizou.'));
 }
 async function renderTriage() {
   const main = document.getElementById('orders-main');
   const step = state.triageStep || 'separar';
-  main.innerHTML = '<div class="orders-card"><div class="orders-empty">Abrindo a triagem…</div></div>';
+  if (!main.querySelector('.triage')) {
+    main.innerHTML = '<div class="orders-card"><div class="orders-empty">Abrindo a triagem…</div></div>';
+  }
   try {
     const res = await fetch('/feira/api/triage', { headers: buyerAuthHeaders(), cache: 'no-store' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Não foi possível abrir a triagem.');
     state.triageOrders = data.orders || [];
+    state.harvest = data.harvest && typeof data.harvest === 'object' ? data.harvest : {};
     const orders = triageOrders(step);
     const intro = {
-      separar: 'Tudo o que as encomendas pedem, somado. Marque o que já foi colhido e está em mãos.',
-      entregar: 'Cestas de cada cliente, por cidade. Marque o que já foi separado e o que faltou.',
-      entrega: 'Monte a rota com os endereços e marque quem já recebeu. Quem recebe sai desta fila.',
+      separar: 'Some o que as encomendas pedem e anote quantos você tem em mãos. A diferença fica para distribuir nas cestas.',
+      entregar: 'Cestas de cada cliente, por cidade. Separado fica riscado. O que faltou fica cinza, e a quantidade não passa do que está em mãos.',
+      entrega: 'Monte a rota e marque quem já recebeu. Quem recebe sai desta fila.',
     }[step];
     let body = '';
-    if (step === 'separar') body = renderSeparar(orders);
+    if (step === 'separar') body = renderSeparar();
     else if (step === 'entregar') body = renderEntregar(orders);
     else body = renderEntrega(orders);
     main.innerHTML = `<div class="orders-card"><div class="order-block triage">
@@ -1952,6 +2105,27 @@ async function boot() {
       renderOrdersList();
       return;
     }
+    if (e.target.closest('[data-pick-all]')) {
+      askTriage('Selecionar todos', 'Marcar tudo como em mãos, na quantidade pedida? O número que você já digitou em cada item será substituído.').then((ok) => { if (ok) applyPickAll(true); });
+      return;
+    }
+    if (e.target.closest('[data-pick-none]')) {
+      askTriage('Apagar todos', 'Apagar a contagem de todos os itens? As cestas deixam de estar prontas para seguir.').then((ok) => { if (ok) applyPickAll(false); });
+      return;
+    }
+    const packAll = e.target.closest('[data-pack-all]');
+    if (packAll) {
+      const orderId = packAll.dataset.packAll;
+      triagePost({ op: 'pack-all', orderId })
+        .then(() => {
+          refreshBasket(orderId);
+          const order = (state.triageOrders || []).find((entry) => entry.id === orderId);
+          const short = order && order.items.filter((item) => itemSplit(item).f > 0);
+          if (short && short.length) toast(`Faltou por estoque: ${short.map((item) => item.name).join(', ')}.`);
+        })
+        .catch((err) => toast(err.message || 'Não separou a cesta.'));
+      return;
+    }
     const labDec = e.target.closest('[data-lab-dec]');
     if (labDec) {
       nudgeLab(labDec.dataset.labDec, -1);
@@ -2044,6 +2218,10 @@ async function boot() {
   });
   document.getElementById('orders-screen').addEventListener('input', (e) => {
     if (e.target.matches('[data-lab-field]')) scheduleLabSave();
+    if (e.target.matches('[data-have]')) {
+      paintShort(e.target.closest('[data-pick-row]'));
+      scheduleStock(e.target);
+    }
   });
   document.getElementById('orders-screen').addEventListener('change', async (e) => {
     if (e.target.matches('[data-lab-field]')) {
@@ -2052,15 +2230,28 @@ async function boot() {
     }
     try {
       if (e.target.matches('[data-pick]')) {
-        await triagePost({ op: 'pick', productId: e.target.dataset.pick, on: e.target.checked });
-        renderTriage();
+        const row = e.target.closest('[data-pick-row]');
+        if (row) row.classList.toggle('is-on', e.target.checked);
+        const have = row && row.querySelector('[data-have]');
+        refreshSepararButton();
+        await triagePost({
+          op: 'stock',
+          productId: e.target.dataset.pick,
+          on: e.target.checked,
+          have: have ? Number(have.value) || 0 : 0,
+        });
         return;
       }
       if (e.target.matches('[data-pack]') || e.target.matches('[data-miss]')) {
         const orderId = e.target.dataset.pack || e.target.dataset.miss;
         const mark = !e.target.checked ? '' : (e.target.matches('[data-miss]') ? 'falta' : 'separado');
         await triagePost({ op: 'line', orderId, itemId: e.target.dataset.item, mark });
-        renderTriage();
+        refreshBasket(orderId);
+        const order = (state.triageOrders || []).find((entry) => entry.id === orderId);
+        const item = order && order.items.find((entry) => entry.id === e.target.dataset.item);
+        if (mark === 'separado' && item && itemSplit(item).f > 0) {
+          toast(`Em mãos só deu para ${itemSplit(item).s}. ${itemSplit(item).f} ficou em falta.`);
+        }
         return;
       }
       if (e.target.matches('[data-delivered]')) {
