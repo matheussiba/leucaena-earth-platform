@@ -244,6 +244,7 @@ app.use((req, res, next) => {
   if (p === '/ws' || p.startsWith('/ws/')) return next();
   if (p === '/inventario' || p.startsWith('/inventario/')) return next();
   if (p === '/invest' || p.startsWith('/invest/')) return next();
+  if (p === '/feira' || p.startsWith('/feira/')) return next();
   if (req.path.startsWith('/api/')) return next();
   if (p.startsWith('/img/') || p.startsWith('/css/') || p.startsWith('/js/') || p.startsWith('/fonts/')) {
     return next();
@@ -982,6 +983,53 @@ app.use('/inventario', inventarioGuard, (req, res, next) => {
 // Internal SibaInvest at /invest (assets in deleteme/invest/). Not linked from
 // the public site. Optional Basic Auth via INVEST_PASSWORD. See invest-app.js.
 require('./invest-app').registerInvest(app);
+
+// ---------------------------------------------------------------------------
+// Feira — organic marketplace at /feira (static assets in deleteme/feira/).
+// Not linked from the public site. Optional Basic Auth via FEIRA_PASSWORD.
+// Optional host pin: FEIRA_HOSTS=feira.example.com serves this UI at /.
+// ---------------------------------------------------------------------------
+const FEIRA_DIR = path.join(__dirname, 'deleteme', 'feira');
+const FEIRA_PASSWORD = process.env.FEIRA_PASSWORD || '';
+const FEIRA_HOSTS = (process.env.FEIRA_HOSTS || '')
+  .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+
+function feiraGuard(req, res, next) {
+  res.set('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet, noimageindex');
+  res.set('Referrer-Policy', 'no-referrer');
+  if (!FEIRA_PASSWORD) return next();
+  const hdr = req.headers.authorization || '';
+  if (hdr.startsWith('Basic ')) {
+    try {
+      const decoded = Buffer.from(hdr.slice(6), 'base64').toString('utf8');
+      const pass = decoded.slice(decoded.indexOf(':') + 1);
+      if (pass === FEIRA_PASSWORD) return next();
+    } catch (_) { /* ignore */ }
+  }
+  res.set('WWW-Authenticate', 'Basic realm="Feira", charset="UTF-8"');
+  return res.status(401).send('Authentication required.');
+}
+function sendFeiraIndex(res) {
+  res.set('Cache-Control', 'no-store');
+  return res.sendFile(path.join(FEIRA_DIR, 'index.html'));
+}
+
+app.use((req, res, next) => {
+  const host = (req.hostname || '').toLowerCase();
+  if (FEIRA_HOSTS.includes(host) && req.method === 'GET' && req.path === '/') {
+    return feiraGuard(req, res, () => sendFeiraIndex(res));
+  }
+  next();
+});
+
+app.get(['/feira', '/feira/'], feiraGuard, (_req, res) => sendFeiraIndex(res));
+app.use('/feira', feiraGuard, (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+}, express.static(FEIRA_DIR, { index: false }), (req, res) => {
+  if (req.method === 'GET') return sendFeiraIndex(res);
+  return res.status(404).end();
+});
 
 app.use(express.static(path.join(__dirname, 'public')));
 

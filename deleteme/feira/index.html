@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#F7F4EE" />
+    <title>Raiz do Cedro · Feira · leucaena.earth</title>
+    <link rel="icon" href="/img/leucaena-earth-logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,620;0,9..144,700;1,9..144,520;1,9..144,640&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/feira/app.css?v=1" />
+  </head>
+  <body>
+    <a class="skip" href="#vitrine">Ir para a banca</a>
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/feira/">
+          <img src="/img/leucaena-earth-logo.png" alt="" width="44" height="44" />
+          <span>leucaena.earth</span>
+        </a>
+
+        <form class="search" role="search" id="search-form">
+          <label class="visually-hidden" for="q">Buscar por item ou produtor</label>
+          <span class="search-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          </span>
+          <input id="q" type="search" placeholder="Buscar por item ou produtor" autocomplete="off" enterkeyhint="search" />
+          <button type="button" class="search-clear" id="search-clear" hidden aria-label="Limpar busca">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg>
+          </button>
+        </form>
+
+        <div class="header-actions">
+          <button type="button" class="btn-enter" id="enter-btn">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span id="enter-label">Entrar</span>
+          </button>
+          <button type="button" class="cart-btn" id="cart-btn" aria-label="Abrir carrinho, 0 itens">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+            <span class="cart-count is-zero" id="cart-count">0</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap">
+      <button type="button" class="delivery" id="delivery-btn">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+        <span id="delivery-label">Veja se entregamos na sua área</span>
+      </button>
+    </div>
+
+    <section class="hero" aria-labelledby="store-name">
+      <div class="wrap hero-grid">
+        <div class="stamp">
+          <div class="stamp-frame">
+            <svg class="stamp-leaf" viewBox="0 0 120 86" aria-hidden="true">
+              <g fill="none" stroke="#1F3A2B" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M60 78 V14"/>
+                <path d="M60 24c-14-8-24-8-32-4 6 8 16 12 32 10"/>
+                <path d="M60 24c14-8 24-8 32-4-6 8-16 12-32 10"/>
+                <path d="M60 40c-16-6-28-4-36 2 8 8 20 10 36 6"/>
+                <path d="M60 40c16-6 28-4 36 2-8 8-20 10-36 6"/>
+                <path d="M60 56c-14-4-24-2-30 4 6 6 16 8 30 4"/>
+                <path d="M60 56c14-4 24-2 30 4-6 6-16 8-30 4"/>
+                <path d="M60 68c-8-2-14 0-18 3 4 4 10 5 18 3"/>
+                <path d="M60 68c8-2 14 0 18 3-4 4-10 5-18 3"/>
+              </g>
+              <circle cx="60" cy="78" r="3.2" fill="#B8522E"/>
+            </svg>
+            <p class="stamp-title">Raiz do Cedro</p>
+            <p class="stamp-sub">Gonçalves · MG</p>
+          </div>
+        </div>
+
+        <div class="hero-copy">
+          <h1 id="store-name">Raiz do Cedro</h1>
+          <p class="subtitle">Produtos Orgânicos</p>
+          <p class="lede">Agricultores orgânicos certificados, agroecológicos e artesanais.</p>
+          <div class="meta-row">
+            <span>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+              Gonçalves, MG
+            </span>
+            <span>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+              (35) 3000-0142
+            </span>
+          </div>
+          <div class="socials">
+            <button type="button" class="social" data-social="whatsapp" aria-label="WhatsApp do Raiz do Cedro">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5a7.5 7.5 0 0 0-6.5 11.2L4.6 19.4l3.8-.9A7.5 7.5 0 1 0 12 4.5z"/><path d="M9.2 10.4c.3 1.8 2 3.1 3.4 3.3.4 0 .9-.4 1.2-.7" stroke-linecap="round"/></svg>
+            </button>
+            <button type="button" class="social" data-social="facebook" aria-label="Facebook do Raiz do Cedro">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M14 8.2h2.1V5.2H14c-2.3 0-3.7 1.5-3.7 3.8v1.8H8v2.8h2.3V20H14v-6.4h2.1l.4-2.8H14V9.4c0-.7.3-1.2 1.1-1.2z"/></svg>
+            </button>
+            <button type="button" class="social" data-social="instagram" aria-label="Instagram do Raiz do Cedro">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.5"/><circle cx="17.2" cy="6.8" r="0.9" fill="currentColor" stroke="none"/></svg>
+            </button>
+          </div>
+          <p class="bio">
+            Colhemos na Serra da Mantiqueira o que a semana dá: folha, fruta, grão e o que se faz devagar, em casa. Cada item leva o sítio de origem.
+            <span id="bio-rest" hidden> O coletivo junta sítios com certificação orgânica, roças agroecológicas e cozinhas artesanais num raio curto de Gonçalves. A banca muda com a colheita. As entregas saem duas vezes por semana, em caixas que voltam. Sem prateleira infinita: o que acabou, acabou até a terra repor.</span>
+            <button type="button" id="bio-toggle">...mais</button>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <nav class="catbar" aria-label="Categorias">
+      <div class="wrap catbar-scroller" id="catlinks"></div>
+    </nav>
+
+    <main class="wrap" id="vitrine">
+      <p class="results" id="results" aria-live="polite"></p>
+      <div id="shelves"></div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="foot-bar">
+        <div class="wrap foot-bar-inner">
+          <p><strong>Raiz do Cedro</strong> <span>(35) 3000-0142</span></p>
+          <p>Esta loja funciona no leucaena.earth</p>
+        </div>
+      </div>
+      <div class="foot-main">
+        <div class="wrap foot-main-inner">
+          <a class="foot-brand" href="https://leucaena.earth">
+            <img src="/img/leucaena-earth-logo.png" alt="" width="72" height="72" />
+            <span>leucaena.earth</span>
+          </a>
+          <div class="foot-copy">
+            <p>A Leucaena Earth aproxima quem planta de quem cozinha perto. Esta feira reúne produtores orgânicos, agroecológicos e artesanais para compra local, com a origem de cada item à vista.</p>
+            <p>CNPJ 48.217.903/0001-62</p>
+            <p>Rua das Leucenas, 120 — Agrícola, Piracicaba — SP, 13418-900</p>
+            <p class="foot-links">
+              <a href="https://leucaena.earth">leucaena.earth</a>
+              <a href="mailto:feira@leucaena.earth">feira@leucaena.earth</a>
+            </p>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <div id="drawer" class="drawer" data-layer hidden>
+      <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1">
+        <header class="drawer-head">
+          <h2 id="drawer-title">Carrinho</h2>
+          <button type="button" class="icon-btn" data-close="drawer" aria-label="Fechar carrinho">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg>
+          </button>
+        </header>
+        <div id="drawer-list" class="drawer-list"></div>
+        <div id="drawer-foot" class="drawer-foot"></div>
+      </div>
+    </div>
+
+    <div id="modal-cep" class="overlay" data-layer hidden>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="cep-title" tabindex="-1">
+        <button type="button" class="icon-btn dialog-x" data-close="modal-cep" aria-label="Fechar">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+        <p class="dialog-kicker">Entrega</p>
+        <h2 id="cep-title">Veja se chegamos aí</h2>
+        <p class="dialog-lead">A rota desta semana cobre a Mantiqueira, o Sul de Minas, Campinas, Piracicaba e o Vale do Paraíba.</p>
+        <form id="cep-form" class="stack-form">
+          <label for="cep">CEP</label>
+          <input id="cep" name="cep" inputmode="numeric" autocomplete="postal-code" placeholder="00000-000" maxlength="9" data-autofocus />
+          <button class="btn-primary" type="submit">Consultar</button>
+        </form>
+        <p id="cep-hint" class="hint"></p>
+        <div id="cep-result"></div>
+      </div>
+    </div>
+
+    <div id="modal-auth" class="overlay" data-layer hidden>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="auth-title" tabindex="-1">
+        <button type="button" class="icon-btn dialog-x" data-close="modal-auth" aria-label="Fechar">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+        <p class="dialog-kicker">Conta</p>
+        <h2 id="auth-title">Entrar na feira</h2>
+        <div id="auth-in">
+          <p class="dialog-lead">O nome fica só neste navegador, para a banca saber quem reservou.</p>
+          <form id="auth-form" class="stack-form">
+            <label for="email">E-mail</label>
+            <input id="email" name="email" type="email" autocomplete="email" placeholder="voce@email.com" required data-autofocus />
+            <p id="auth-error" class="hint is-no" hidden>Use um e-mail com @.</p>
+            <button class="btn-primary" type="submit">Entrar</button>
+          </form>
+        </div>
+        <div id="auth-out" hidden>
+          <p class="dialog-lead" id="auth-hello"></p>
+          <button type="button" class="btn-primary" id="logout-btn">Sair</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="modal-product" class="overlay" data-layer hidden>
+      <div class="dialog dialog-product" role="dialog" aria-modal="true" aria-labelledby="product-title" tabindex="-1">
+        <button type="button" class="icon-btn dialog-x" data-close="modal-product" aria-label="Fechar produto">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+        <div id="product-body"></div>
+      </div>
+    </div>
+
+    <p id="toast" class="toast" hidden role="status"></p>
+    <p id="live" class="visually-hidden" aria-live="polite"></p>
+    <noscript><p class="wrap noscript">Ative o JavaScript para buscar, ver a banca e usar o carrinho.</p></noscript>
+    <script src="/feira/app.js?v=1" defer></script>
+  </body>
+</html>
