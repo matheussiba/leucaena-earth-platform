@@ -1056,12 +1056,25 @@ function sanitizeFeiraProducts(list) {
     if (compareAt != null && (!Number.isFinite(compareAt) || compareAt <= price)) compareAt = null;
     const dual = raw.dualWhere === raw.section || raw.dualWhere === 'ofertas' ? raw.dualWhere : null;
     const hex = (v) => (/^#[0-9A-Fa-f]{6}$/.test(v || '') ? v : null);
+    const sale = ['unidade', 'peso', 'maco', 'duzia', 'caixa', 'litro'].includes(raw.sale) ? raw.sale : undefined;
+    const netUnit = ['g', 'kg', 'ml', 'L'].includes(raw.netUnit) ? raw.netUnit : '';
+    const netQty = netUnit && Number.isFinite(Number(raw.netQty)) && Number(raw.netQty) > 0
+      ? Math.round(Number(raw.netQty) * 1000) / 1000
+      : undefined;
+    const offer = raw.offer === true || (compareAt != null && compareAt > price);
+    const editorialWords = String(raw.editorial || raw.blurb || '').trim().split(/\s+/).filter(Boolean).slice(0, 35).join(' ');
+    const seals = Array.isArray(raw.seals)
+      ? [...new Set(raw.seals.map((s) => String(s || '').replace(/[<>]/g, '').trim().slice(0, 40)).filter(Boolean))].slice(0, 8)
+      : [];
     out.push({
       id,
       name,
       section: raw.section,
-      seals: Array.isArray(raw.seals) ? raw.seals.filter((s) => FEIRA_SEALS.has(s)).slice(0, 5) : [],
+      seals,
       unit: String(raw.unit || 'unidade').slice(0, 40),
+      sale,
+      netQty,
+      netUnit: netUnit || undefined,
       price,
       compareAt,
       stock: Math.max(0, Math.min(9999, Math.round(Number(raw.stock) || 0))),
@@ -1070,29 +1083,39 @@ function sanitizeFeiraProducts(list) {
       wash: hex(raw.wash) || '#E7F0E4',
       accent: hex(raw.accent) || undefined,
       blurb: String(raw.blurb || '').slice(0, 400),
-      editorial: dual ? String(raw.editorial || raw.blurb || '').slice(0, 800) : undefined,
+      editorial: dual ? editorialWords.slice(0, 800) : undefined,
+      offer: offer || undefined,
       dualWhere: dual || undefined,
       tag: dual ? String(raw.tag || name).toUpperCase().slice(0, 48) : undefined,
       dot: hex(raw.dot) || (dual ? '#B8522E' : undefined),
       offerRank: Number.isFinite(Number(raw.offerRank)) ? Number(raw.offerRank) : (compareAt ? 50 : undefined),
       active: raw.active !== false,
+      thumb: /^\/feira\/thumbs\/[a-z0-9-]+\/[a-z0-9-]+\.jpg(\?v=\d+)?$/.test(String(raw.thumb || '')) ? String(raw.thumb).slice(0, 180) : undefined,
     });
   }
   return out;
 }
 
-app.get('/feira/api/catalog', (_req, res) => {
+app.get('/feira/api/catalog', (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const products = feiraReadKey('catalog', null);
-  res.json({ products: Array.isArray(products) ? products : null });
+  const store = feiraStoreRecord(feiraClip(req.query.store, 40) || 'raiz');
+  if (!store) return res.status(404).json({ error: 'Loja não encontrada.' });
+  const products = feiraCatalogOf(store.id);
+  const list = Array.isArray(products) && products.length ? products : (store.id === 'raiz' ? null : []);
+  const pub = feiraStorePublic(store);
+  delete pub.producer;
+  res.json({ products: list, store: pub });
 });
 
 app.put('/feira/api/catalog', (req, res) => {
-  const username = getUsernameFromToken(req);
-  if (username !== 'msb') return res.status(403).json({ error: 'Só o admin da banca pode alterar os produtos.' });
+  const buyer = feiraBuyerFromReq(req);
+  const storeId = feiraClip(req.body && req.body.storeId, 40) || 'raiz';
+  if (!feiraCanEditStore(buyer, storeId) || !feiraStoreRecord(storeId)) {
+    return res.status(403).json({ error: 'Só quem cuida desta loja altera os produtos.' });
+  }
   const products = sanitizeFeiraProducts(req.body && req.body.products);
   if (!products) return res.status(400).json({ error: 'Catálogo inválido.' });
-  feiraWriteKey('catalog', products);
+  feiraSaveCatalog(storeId, products);
   persist();
   res.json({ ok: true, count: products.length, products });
 });
@@ -1114,6 +1137,8 @@ function feiraIssueBuyer(buyer) {
     name: feiraClip(buyer.name || 'Cliente', 80),
     email: feiraClip(buyer.email, 120),
     admin: false,
+    role: buyer.role === 'producer' ? 'producer' : 'buyer',
+    storeId: feiraClip(buyer.storeId || '', 40),
   });
   return token;
 }
@@ -1121,8 +1146,86 @@ function feiraBuyerFromReq(req) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : '';
   if (token && feiraBuyerTokens.has(token)) return feiraBuyerTokens.get(token);
-  if (getUsernameFromToken(req) === 'msb') return { buyerId: 'msb', name: 'msb', email: '', admin: true };
+  if (getUsernameFromToken(req) === 'msb') return { buyerId: 'msb', name: 'msb', email: '', admin: true, role: 'admin', storeId: '' };
   return null;
+}
+function feiraSlug(value) {
+  return feiraClip(value, 80)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+}
+function feiraRaizDefaults() {
+  return {
+    id: 'raiz',
+    slug: 'raiz',
+    name: 'Raiz da Mantiqueira',
+    city: 'Aiuruoca, MG',
+    phone: '(73) 99827-3001',
+    email: 'feira@leucaena.earth',
+    whatsapp: '5573998273001',
+    template: true,
+  };
+}
+function feiraStores() {
+  const raw = feiraReadKey('stores', []);
+  return Array.isArray(raw) ? raw : [];
+}
+function feiraSaveStores(list) {
+  feiraWriteKey('stores', list);
+}
+function feiraStoreRecord(idOrSlug) {
+  const key = feiraClip(idOrSlug, 40);
+  if (!key || key === 'raiz') {
+    const saved = feiraReadKey('store-raiz', null);
+    const extra = saved && typeof saved === 'object' ? saved : {};
+    return { ...feiraRaizDefaults(), name: extra.name || feiraRaizDefaults().name, city: extra.city || feiraRaizDefaults().city, phone: extra.phone || feiraRaizDefaults().phone, email: extra.email || feiraRaizDefaults().email, whatsapp: extra.whatsapp || feiraRaizDefaults().whatsapp };
+  }
+  return feiraStores().find((store) => store && (store.id === key || store.slug === key)) || null;
+}
+function feiraStorePublic(store) {
+  if (!store) return null;
+  return {
+    id: store.id,
+    slug: store.slug,
+    name: store.name,
+    city: store.city,
+    phone: store.phone,
+    email: store.email || '',
+    whatsapp: store.whatsapp || '',
+    template: Boolean(store.template),
+    producer: store.producer ? { username: store.producer.username, name: store.producer.name || '' } : null,
+  };
+}
+function feiraCatalogOf(storeId) {
+  if (!storeId || storeId === 'raiz') {
+    const products = feiraReadKey('catalog', null);
+    return Array.isArray(products) ? products : null;
+  }
+  const all = feiraReadKey('catalogs', {});
+  const list = all && typeof all === 'object' ? all[storeId] : null;
+  return Array.isArray(list) ? list : [];
+}
+function feiraSaveCatalog(storeId, products) {
+  if (!storeId || storeId === 'raiz') {
+    feiraWriteKey('catalog', products);
+    return;
+  }
+  const all = feiraReadKey('catalogs', {});
+  const next = all && typeof all === 'object' && !Array.isArray(all) ? { ...all } : {};
+  next[storeId] = products;
+  feiraWriteKey('catalogs', next);
+}
+function feiraCanEditStore(buyer, storeId) {
+  if (!buyer) return false;
+  if (buyer.admin) return true;
+  return buyer.role === 'producer' && buyer.storeId === storeId;
+}
+function feiraOrderStore(order) {
+  return order && order.storeId ? order.storeId : 'raiz';
 }
 function feiraMoney(n) {
   return Math.round(Number(n) * 100) / 100;
@@ -1146,9 +1249,9 @@ function feiraAddress(raw) {
   if (!address.name || !address.phone || !address.street || !address.number || !address.district || !address.city) return null;
   return address;
 }
-function feiraOrderItems(raw) {
+function feiraOrderItems(raw, storeId) {
   if (!Array.isArray(raw) || !raw.length || raw.length > 80) return null;
-  const catalog = feiraReadKey('catalog', null);
+  const catalog = feiraCatalogOf(storeId || 'raiz');
   const known = new Map(Array.isArray(catalog) ? catalog.map((p) => [p.id, p]) : []);
   const items = [];
   for (const line of raw) {
@@ -1197,39 +1300,92 @@ app.post('/feira/api/guest', (req, res) => {
 app.post('/feira/api/login', (req, res) => {
   const username = feiraClip(req.body && req.body.username, 40).toLowerCase();
   const password = String((req.body && req.body.password) || '');
-  if (username !== 'teste' || password !== 'teste') {
+  if (username === 'teste' && password === 'teste') {
+    const token = feiraIssueBuyer({ buyerId: 'teste', name: 'Teste', email: 'teste@feira.local', admin: false });
+    return res.json({ token, buyerId: 'teste', name: 'Teste', email: 'teste@feira.local', admin: false, role: 'buyer' });
+  }
+  const store = feiraStores().find((entry) => entry && entry.producer && entry.producer.username === username);
+  const bcrypt = require('bcryptjs');
+  if (!store || !store.producer || !store.producer.passwordHash || !bcrypt.compareSync(password, store.producer.passwordHash)) {
     return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
   }
-  const token = feiraIssueBuyer({ buyerId: 'teste', name: 'Teste', email: 'teste@feira.local', admin: false });
-  res.json({ token, buyerId: 'teste', name: 'Teste', email: 'teste@feira.local', admin: false });
+  const token = feiraIssueBuyer({
+    buyerId: `producer:${username}`,
+    name: store.producer.name || store.name,
+    email: '',
+    role: 'producer',
+    storeId: store.id,
+  });
+  res.json({
+    token,
+    buyerId: `producer:${username}`,
+    name: store.producer.name || store.name,
+    email: '',
+    admin: false,
+    role: 'producer',
+    storeId: store.id,
+    storeSlug: store.slug,
+  });
 });
 
 app.get('/feira/api/me', (req, res) => {
   const buyer = feiraBuyerFromReq(req);
   if (!buyer) return res.status(401).json({ error: 'Não autenticado.' });
-  res.json({ buyerId: buyer.buyerId, name: buyer.name, email: buyer.email, admin: !!buyer.admin });
-});
-
-app.get('/feira/api/pix', (_req, res) => {
-  res.set('Cache-Control', 'no-store');
-  const pix = feiraReadKey('pix', null);
-  const safe = pix && typeof pix === 'object' ? pix : {};
+  const store = buyer.storeId ? feiraStoreRecord(buyer.storeId) : null;
   res.json({
-    name: feiraClip(safe.name, 80),
-    key: feiraClip(safe.key, 120),
-    type: feiraClip(safe.type, 40) || 'e-mail',
+    buyerId: buyer.buyerId,
+    name: buyer.name,
+    email: buyer.email,
+    admin: !!buyer.admin,
+    role: buyer.role || (buyer.admin ? 'admin' : 'buyer'),
+    storeId: buyer.storeId || '',
+    storeSlug: store ? store.slug : '',
   });
 });
 
+function feiraPixOf(storeId) {
+  if (!storeId || storeId === 'raiz') {
+    const pix = feiraReadKey('pix', null);
+    return pix && typeof pix === 'object' ? pix : {};
+  }
+  const store = feiraStoreRecord(storeId);
+  return store && store.pix && typeof store.pix === 'object' ? store.pix : {};
+}
+function feiraPixPublic(pix) {
+  const safe = pix && typeof pix === 'object' ? pix : {};
+  return {
+    name: feiraClip(safe.name, 80),
+    key: feiraClip(safe.key, 120),
+    type: feiraClip(safe.type, 40) || 'e-mail',
+  };
+}
+app.get('/feira/api/pix', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const store = feiraStoreRecord(feiraClip(req.query.store, 40) || 'raiz');
+  if (!store) return res.status(404).json({ error: 'Loja não encontrada.' });
+  res.json(feiraPixPublic(feiraPixOf(store.id)));
+});
+
 app.put('/feira/api/pix', (req, res) => {
-  if (getUsernameFromToken(req) !== 'msb') return res.status(403).json({ error: 'Só o admin da banca pode alterar o Pix.' });
+  const buyer = feiraBuyerFromReq(req);
+  const storeId = feiraClip(req.body && req.body.storeId, 40) || 'raiz';
+  if (!feiraCanEditStore(buyer, storeId) || !feiraStoreRecord(storeId)) {
+    return res.status(403).json({ error: 'Só quem cuida desta loja altera o Pix.' });
+  }
   const body = req.body || {};
   const pix = {
     name: feiraClip(body.name, 80),
     key: feiraClip(body.key, 120),
     type: feiraClip(body.type, 40) || 'e-mail',
   };
-  feiraWriteKey('pix', pix);
+  if (storeId === 'raiz') feiraWriteKey('pix', pix);
+  else {
+    const stores = feiraStores();
+    const store = stores.find((entry) => entry && entry.id === storeId);
+    if (!store) return res.status(404).json({ error: 'Loja não encontrada.' });
+    store.pix = pix;
+    feiraSaveStores(stores);
+  }
   persist();
   res.json({ ok: true, pix });
 });
@@ -1259,20 +1415,22 @@ app.get('/feira/api/orders', (req, res) => {
   const buyer = feiraBuyerFromReq(req);
   if (!buyer) return res.status(401).json({ error: 'Entre para ver os pedidos.' });
   const list = feiraOrders().filter((o) => {
+    if (buyer.role === 'producer') return feiraOrderStore(o) === buyer.storeId && !o.lab;
     if (o.lab && !buyer.admin) return false;
     return buyer.admin || o.buyerId === buyer.buyerId;
   });
-  res.json({ orders: list.map(feiraOrderSummary), admin: !!buyer.admin });
+  res.json({ orders: list.map(feiraOrderSummary), admin: !!buyer.admin, staff: !!(buyer.admin || buyer.role === 'producer') });
 });
 
 app.get('/feira/api/orders/:id', (req, res) => {
   const buyer = feiraBuyerFromReq(req);
   if (!buyer) return res.status(401).json({ error: 'Entre para ver o pedido.' });
   const order = feiraOrders().find((o) => o.id === req.params.id);
-  if (!order || (!buyer.admin && (order.buyerId !== buyer.buyerId || order.lab))) {
+  const ownStore = Boolean(order && buyer.role === 'producer' && feiraOrderStore(order) === buyer.storeId && !order.lab);
+  if (!order || (!buyer.admin && !ownStore && (order.buyerId !== buyer.buyerId || order.lab))) {
     return res.status(404).json({ error: 'Pedido não encontrado.' });
   }
-  res.json({ order, admin: !!buyer.admin });
+  res.json({ order, admin: !!buyer.admin, staff: !!(buyer.admin || ownStore) });
 });
 
 app.post('/feira/api/orders', (req, res) => {
@@ -1281,7 +1439,9 @@ app.post('/feira/api/orders', (req, res) => {
   const body = req.body || {};
   const route = FEIRA_ROUTES[String(body.deliveryId || '')];
   if (!route || !route.open) return res.status(400).json({ error: 'Escolha uma entrega aberta.' });
-  const items = feiraOrderItems(body.items);
+  const store = feiraStoreRecord(feiraClip(body.storeId, 40) || 'raiz');
+  if (!store) return res.status(400).json({ error: 'Loja não encontrada.' });
+  const items = feiraOrderItems(body.items, store.id);
   if (!items) return res.status(400).json({ error: 'O carrinho está vazio.' });
   const address = feiraAddress(body.address);
   if (!address) return res.status(400).json({ error: 'Preencha nome, telefone, rua, número, bairro e cidade.' });
@@ -1294,7 +1454,8 @@ app.post('/feira/api/orders', (req, res) => {
     number: feiraOrderNumber(orders),
     createdAt: new Date().toISOString(),
     buyerId: buyer.buyerId,
-    store: 'Raiz da Mantiqueira',
+    storeId: store.id,
+    store: store.name,
     status: 'feito',
     paymentMethod: 'pix',
     paymentStatus: 'unpaid',
@@ -1324,18 +1485,20 @@ app.patch('/feira/api/orders/:id', (req, res) => {
   if (!buyer) return res.status(401).json({ error: 'Entre para atualizar o pedido.' });
   const orders = feiraOrders();
   const order = orders.find((o) => o.id === req.params.id);
-  if (!order || (!buyer.admin && (order.buyerId !== buyer.buyerId || order.lab))) {
+  const ownStore = Boolean(order && buyer.role === 'producer' && feiraOrderStore(order) === buyer.storeId && !order.lab);
+  if (!order || (!buyer.admin && !ownStore && (order.buyerId !== buyer.buyerId || order.lab))) {
     return res.status(404).json({ error: 'Pedido não encontrado.' });
   }
   const body = req.body || {};
   if (body.status != null) {
-    if (!buyer.admin) return res.status(403).json({ error: 'Só a banca altera o status.' });
+    if (!buyer.admin && !ownStore) return res.status(403).json({ error: 'Só a banca altera o status.' });
     if (!['feito', 'preparado', 'entregue'].includes(body.status)) return res.status(400).json({ error: 'Status inválido.' });
     order.status = body.status;
     if (body.status === 'entregue') order.stage = 'entregue';
     else if (body.status === 'feito') {
       order.stage = 'separar';
       order.marks = {};
+      order.archived = false;
     }
     else if (body.status === 'preparado' && order.stage !== 'entrega') order.stage = 'entregar';
   }
@@ -1366,13 +1529,28 @@ function feiraMarks(order) {
   if (!order.marks || typeof order.marks !== 'object' || Array.isArray(order.marks)) order.marks = {};
   return order.marks;
 }
-function feiraHarvest() {
+function feiraHarvestAll() {
   const raw = feiraReadKey('harvest', {});
-  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const values = Object.values(raw);
+  const legacy = values.length > 0 && values.every((row) => row && typeof row === 'object' && !Array.isArray(row) && ('on' in row || 'have' in row));
+  return legacy ? { raiz: raw } : raw;
 }
-function feiraDemand(orders, productId) {
+function feiraHarvest(storeId) {
+  const book = feiraHarvestAll()[storeId || 'raiz'];
+  return book && typeof book === 'object' && !Array.isArray(book) ? book : {};
+}
+function feiraSaveHarvest(storeId, book) {
+  const all = feiraHarvestAll();
+  all[storeId || 'raiz'] = book;
+  feiraWriteKey('harvest', all);
+}
+function feiraInStore(order, storeId) {
+  return feiraOrderStore(order) === (storeId || 'raiz') && !order.archived;
+}
+function feiraDemand(orders, productId, storeId) {
   return orders.reduce((sum, order) => {
-    if (feiraStageOf(order) === 'entregue') return sum;
+    if (!feiraInStore(order, storeId) || feiraStageOf(order) === 'entregue') return sum;
     const item = (order.items || []).find((entry) => entry.id === productId);
     return sum + (item ? Number(item.qty) || 0 : 0);
   }, 0);
@@ -1393,15 +1571,15 @@ function feiraSplit(order, item) {
   if (mark === 'falta') return { s: 0, f: qty, done: qty > 0 };
   return { s: 0, f: 0, done: false };
 }
-function feiraHave(orders, productId) {
-  const row = feiraHarvest()[productId] || {};
+function feiraHave(orders, productId, storeId) {
+  const row = feiraHarvest(storeId)[productId] || {};
   if (!row.on) return 0;
-  const demand = feiraDemand(orders, productId);
+  const demand = feiraDemand(orders, productId, storeId);
   return Math.max(0, Math.min(demand, Math.round(Number(row.have) || 0)));
 }
-function feiraUsed(orders, productId, exceptId) {
+function feiraUsed(orders, productId, exceptId, storeId) {
   return orders.reduce((sum, order) => {
-    if (order.id === exceptId) return sum;
+    if (order.id === exceptId || !feiraInStore(order, storeId)) return sum;
     if (!['entregar', 'entrega'].includes(feiraStageOf(order))) return sum;
     const item = (order.items || []).find((entry) => entry.id === productId);
     return sum + (item ? feiraSplit(order, item).s : 0);
@@ -1409,7 +1587,8 @@ function feiraUsed(orders, productId, exceptId) {
 }
 function feiraApplySplit(orders, order, item, mode) {
   const qty = Number(item.qty) || 0;
-  const room = Math.max(0, feiraHave(orders, item.id) - feiraUsed(orders, item.id, order.id));
+  const storeId = feiraOrderStore(order);
+  const room = Math.max(0, feiraHave(orders, item.id, storeId) - feiraUsed(orders, item.id, order.id, storeId));
   let s = 0;
   let f = 0;
   if (mode === 'separado') {
@@ -1429,8 +1608,11 @@ function feiraTriageView(order) {
     id: order.id,
     number: order.number,
     buyerId: order.buyerId || '',
+    storeId: feiraOrderStore(order),
+    store: order.store || '',
     status: order.status,
     stage: feiraStageOf(order),
+    archived: Boolean(order.archived),
     total: order.total,
     products: order.products,
     freight: order.freight,
@@ -1459,72 +1641,90 @@ function feiraTriageView(order) {
     }),
   };
 }
-function feiraTriagePayload(orders) {
+function feiraTriageStore(buyer, requested) {
+  if (!buyer) return '';
+  if (buyer.role === 'producer') return buyer.storeId;
+  return feiraClip(requested, 40) || 'raiz';
+}
+function feiraTriagePayload(orders, storeId) {
   return {
     ok: true,
-    orders: orders.filter((order) => feiraStageOf(order) !== 'entregue').map(feiraTriageView),
-    harvest: feiraHarvest(),
+    storeId: storeId || 'raiz',
+    orders: orders.filter((order) => feiraInStore(order, storeId)).map(feiraTriageView),
+    harvest: feiraHarvest(storeId),
   };
 }
 function feiraOrderReady(order, stage) {
   const items = order.items || [];
   if (!items.length) return false;
   if (stage === 'separar') {
-    const book = feiraHarvest();
+    const book = feiraHarvest(feiraOrderStore(order));
     return items.every((item) => book[item.id] && book[item.id].on);
   }
   if (stage === 'entregar') return items.every((item) => feiraSplit(order, item).done);
   return false;
 }
+function feiraStaff(buyer) {
+  return Boolean(buyer && (buyer.admin || buyer.role === 'producer'));
+}
+function feiraOwnsOrder(buyer, order) {
+  if (!buyer || !order) return false;
+  if (buyer.admin) return true;
+  return buyer.role === 'producer' && feiraOrderStore(order) === buyer.storeId;
+}
 
 app.get('/feira/api/triage', (req, res) => {
   const buyer = feiraBuyerFromReq(req);
-  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca vê a triagem.' });
-  res.json(feiraTriagePayload(feiraOrders()));
+  if (!feiraStaff(buyer)) return res.status(403).json({ error: 'Só a banca vê a triagem.' });
+  const storeId = feiraTriageStore(buyer, req.query.store);
+  if (!feiraStoreRecord(storeId)) return res.status(404).json({ error: 'Loja não encontrada.' });
+  res.json(feiraTriagePayload(feiraOrders(), storeId));
 });
 
 app.post('/feira/api/triage', (req, res) => {
   const buyer = feiraBuyerFromReq(req);
-  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca mexe na triagem.' });
+  if (!feiraStaff(buyer)) return res.status(403).json({ error: 'Só a banca mexe na triagem.' });
   const body = req.body || {};
   const op = feiraClip(body.op, 20);
+  const storeId = feiraTriageStore(buyer, body.storeId);
+  if (!feiraStoreRecord(storeId)) return res.status(404).json({ error: 'Loja não encontrada.' });
   const orders = feiraOrders();
   if (op === 'stock') {
     const productId = feiraClip(body.productId, 80);
-    const demand = feiraDemand(orders, productId);
+    const demand = feiraDemand(orders, productId, storeId);
     if (!productId || !demand) return res.status(400).json({ error: 'Esse produto não está nas encomendas.' });
-    const book = feiraHarvest();
+    const book = feiraHarvest(storeId);
     book[productId] = {
       have: Math.max(0, Math.min(demand, Math.round(Number(body.have) || 0))),
       on: Boolean(body.on),
     };
-    feiraWriteKey('harvest', book);
+    feiraSaveHarvest(storeId, book);
   } else if (op === 'stock-all') {
     const on = Boolean(body.on);
     const book = {};
     const ids = new Set();
     for (const order of orders) {
-      if (feiraStageOf(order) === 'entregue') continue;
+      if (!feiraInStore(order, storeId) || feiraStageOf(order) === 'entregue') continue;
       for (const item of order.items || []) ids.add(item.id);
     }
-    for (const id of ids) book[id] = { have: on ? feiraDemand(orders, id) : 0, on };
-    feiraWriteKey('harvest', book);
+    for (const id of ids) book[id] = { have: on ? feiraDemand(orders, id, storeId) : 0, on };
+    feiraSaveHarvest(storeId, book);
   } else if (op === 'line') {
     const order = orders.find((entry) => entry.id === body.orderId);
-    if (!order || feiraStageOf(order) !== 'entregar') return res.status(404).json({ error: 'Cesta não está em A entregar.' });
+    if (!order || !feiraOwnsOrder(buyer, order) || feiraStageOf(order) !== 'entregar') return res.status(404).json({ error: 'Cesta não está em A entregar.' });
     const item = (order.items || []).find((entry) => entry.id === feiraClip(body.itemId, 80));
     if (!item) return res.status(400).json({ error: 'Item inválido.' });
     const mark = body.mark === 'separado' || body.mark === 'falta' ? body.mark : '';
     feiraApplySplit(orders, order, item, mark);
   } else if (op === 'pack-all') {
     const order = orders.find((entry) => entry.id === body.orderId);
-    if (!order || feiraStageOf(order) !== 'entregar') return res.status(404).json({ error: 'Cesta não está em A entregar.' });
+    if (!order || !feiraOwnsOrder(buyer, order) || feiraStageOf(order) !== 'entregar') return res.status(404).json({ error: 'Cesta não está em A entregar.' });
     for (const item of order.items || []) feiraApplySplit(orders, order, item, 'separado');
   } else if (op === 'advance') {
     const ids = new Set(Array.isArray(body.orderIds) ? body.orderIds.map((id) => String(id)) : []);
     if (!ids.size) return res.status(400).json({ error: 'Nenhuma cesta pronta.' });
     for (const order of orders) {
-      if (!ids.has(order.id)) continue;
+      if (!ids.has(order.id) || !feiraOwnsOrder(buyer, order) || !feiraInStore(order, storeId)) continue;
       const stage = feiraStageOf(order);
       if (!feiraOrderReady(order, stage)) continue;
       if (stage === 'separar') {
@@ -1539,16 +1739,24 @@ app.post('/feira/api/triage', (req, res) => {
     const ids = new Set(Array.isArray(body.orderIds) ? body.orderIds.map((id) => String(id)) : []);
     if (!ids.size) return res.status(400).json({ error: 'Escolha quem foi entregue.' });
     for (const order of orders) {
-      if (!ids.has(order.id) || feiraStageOf(order) !== 'entrega') continue;
+      if (!ids.has(order.id) || !feiraOwnsOrder(buyer, order) || feiraStageOf(order) !== 'entrega') continue;
       order.stage = 'entregue';
       order.status = 'entregue';
+    }
+  } else if (op === 'archive') {
+    const ids = new Set(Array.isArray(body.orderIds) ? body.orderIds.map((id) => String(id)) : []);
+    if (!ids.size) return res.status(400).json({ error: 'Escolha os pedidos para arquivar.' });
+    for (const order of orders) {
+      if (!ids.has(order.id) || !feiraOwnsOrder(buyer, order) || feiraStageOf(order) !== 'entregue') continue;
+      order.archived = true;
+      order.archivedAt = new Date().toISOString();
     }
   } else {
     return res.status(400).json({ error: 'Ação inválida.' });
   }
   feiraWriteKey('orders', orders);
   persist();
-  res.json(feiraTriagePayload(orders));
+  res.json(feiraTriagePayload(orders, storeId));
 });
 
 const FEIRA_LAB_IDS = ['teste', 'teste1', 'teste2', 'teste3', 'teste4', 'teste5'];
@@ -1655,6 +1863,7 @@ app.post('/feira/api/lab/generate', (req, res) => {
       number: feiraOrderNumber(orders),
       createdAt: new Date().toISOString(),
       buyerId: person.id,
+      storeId: 'raiz',
       store: 'Raiz da Mantiqueira',
       status: 'feito',
       paymentMethod: 'pix',
@@ -1693,6 +1902,157 @@ app.delete('/feira/api/lab/orders', (req, res) => {
   feiraWriteKey('orders', kept);
   persist();
   res.json({ ok: true, removed: orders.length - kept.length, ...feiraLabPayload(feiraLabPeople()) });
+});
+
+function feiraProducerName(value) {
+  const username = feiraClip(value, 32).toLowerCase();
+  if (!/^[a-z][a-z0-9._-]{2,31}$/.test(username)) return '';
+  if (['teste', 'msb', 'admin', 'raiz'].includes(username)) return '';
+  return username;
+}
+app.get('/feira/api/stores', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só o admin vê as lojas.' });
+  const stores = [feiraStorePublic(feiraStoreRecord('raiz'))].concat(feiraStores().map(feiraStorePublic));
+  res.json({ stores });
+});
+app.post('/feira/api/stores', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só o admin abre uma loja.' });
+  const body = req.body || {};
+  const name = feiraClip(body.name, 80);
+  const city = feiraClip(body.city, 80);
+  const username = feiraProducerName(body.username);
+  const password = String(body.password || '');
+  if (!name || !city) return res.status(400).json({ error: 'Dê nome e cidade para a loja.' });
+  if (!username) return res.status(400).json({ error: 'O usuário do produtor precisa começar com letra e ter pelo menos 3 caracteres.' });
+  if (password.length < 4 || password.length > 80) return res.status(400).json({ error: 'A senha precisa ter entre 4 e 80 caracteres.' });
+  const stores = feiraStores();
+  if (stores.some((store) => store.producer && store.producer.username === username)) {
+    return res.status(400).json({ error: 'Esse usuário já cuida de uma loja.' });
+  }
+  let slug = feiraSlug(body.slug || name);
+  if (!slug || slug === 'raiz') slug = `loja-${username}`;
+  if (stores.some((store) => store.slug === slug || store.id === slug)) slug = `${slug}-${stores.length + 1}`.slice(0, 40);
+  const products = sanitizeFeiraProducts(body.products) || sanitizeFeiraProducts(feiraCatalogOf('raiz') || []);
+  if (!products || !products.length) return res.status(400).json({ error: 'A cópia da banca veio vazia.' });
+  const clean = products.map((product) => ({ ...product, thumb: undefined }));
+  const bcrypt = require('bcryptjs');
+  const store = {
+    id: slug,
+    slug,
+    name,
+    city,
+    phone: feiraClip(body.phone, 30),
+    email: '',
+    whatsapp: feiraClip(body.whatsapp, 20).replace(/\D/g, ''),
+    template: false,
+    pix: { name: '', key: '', type: 'e-mail' },
+    producer: { username, name: feiraClip(body.producerName, 80) || name, passwordHash: bcrypt.hashSync(password, 10) },
+  };
+  stores.push(store);
+  feiraSaveStores(stores);
+  feiraSaveCatalog(store.id, clean);
+  persist();
+  res.json({ ok: true, store: feiraStorePublic(store) });
+});
+app.delete('/feira/api/stores/:id', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só o admin remove uma loja.' });
+  const storeId = feiraSlug(req.params.id);
+  if (!storeId || storeId === 'raiz') return res.status(400).json({ error: 'A banca modelo fica.' });
+  const stores = feiraStores().filter((store) => store && store.id !== storeId);
+  feiraSaveStores(stores);
+  const catalogs = feiraReadKey('catalogs', {});
+  if (catalogs && typeof catalogs === 'object') {
+    delete catalogs[storeId];
+    feiraWriteKey('catalogs', catalogs);
+  }
+  const harvest = feiraHarvestAll();
+  if (harvest[storeId]) {
+    delete harvest[storeId];
+    feiraWriteKey('harvest', harvest);
+  }
+  persist();
+  res.json({ ok: true });
+});
+app.put('/feira/api/store', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  const body = req.body || {};
+  const storeId = feiraClip(body.id, 40) || 'raiz';
+  if (!feiraCanEditStore(buyer, storeId)) return res.status(403).json({ error: 'Só quem cuida desta loja altera os dados.' });
+  const name = feiraClip(body.name, 80);
+  const city = feiraClip(body.city, 80);
+  if (!name || !city) return res.status(400).json({ error: 'Nome e cidade são obrigatórios.' });
+  const phone = feiraClip(body.phone, 30);
+  const whatsapp = feiraClip(body.whatsapp, 20).replace(/\D/g, '');
+  if (storeId === 'raiz') {
+    const current = feiraStoreRecord('raiz');
+    feiraWriteKey('store-raiz', { name, city, phone: phone || current.phone, email: current.email, whatsapp: whatsapp || current.whatsapp });
+    persist();
+    return res.json({ ok: true, store: feiraStorePublic(feiraStoreRecord('raiz')) });
+  }
+  const stores = feiraStores();
+  const store = stores.find((entry) => entry && entry.id === storeId);
+  if (!store) return res.status(404).json({ error: 'Loja não encontrada.' });
+  store.name = name;
+  store.city = city;
+  store.phone = phone;
+  store.whatsapp = whatsapp;
+  feiraSaveStores(stores);
+  const orders = feiraOrders();
+  let touched = false;
+  for (const order of orders) {
+    if (feiraOrderStore(order) === store.id) {
+      order.store = name;
+      touched = true;
+    }
+  }
+  if (touched) feiraWriteKey('orders', orders);
+  persist();
+  res.json({ ok: true, store: feiraStorePublic(store) });
+});
+app.post('/feira/api/thumb', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  const body = req.body || {};
+  const storeId = feiraClip(body.storeId, 40) || 'raiz';
+  if (!feiraCanEditStore(buyer, storeId) || !feiraStoreRecord(storeId)) {
+    return res.status(403).json({ error: 'Só quem cuida desta loja põe foto.' });
+  }
+  const productId = feiraSlug(body.productId);
+  if (!productId) return res.status(400).json({ error: 'Produto inválido.' });
+  const raw = String(body.jpeg || '');
+  const b64 = raw.includes(',') ? raw.slice(raw.indexOf(',') + 1) : raw;
+  let bytes;
+  try { bytes = Buffer.from(b64, 'base64'); } catch { bytes = Buffer.alloc(0); }
+  if (bytes.length < 32 || bytes.length > 120000 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    return res.status(400).json({ error: 'A foto precisa ser um JPEG leve, de até 120 KB.' });
+  }
+  const dir = path.join(__dirname, 'data', 'feira-thumbs', storeId);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = `${productId}.jpg`;
+  fs.writeFileSync(path.join(dir, file), bytes);
+  const thumb = `/feira/thumbs/${storeId}/${file}?v=${Date.now()}`;
+  const products = feiraCatalogOf(storeId);
+  if (Array.isArray(products)) {
+    const product = products.find((entry) => entry && entry.id === productId);
+    if (product) {
+      product.thumb = thumb;
+      feiraSaveCatalog(storeId, products);
+      persist();
+    }
+  }
+  res.json({ ok: true, thumb });
+});
+app.get('/feira/thumbs/:storeId/:file', (req, res) => {
+  const storeId = feiraSlug(req.params.storeId);
+  const file = String(req.params.file || '').toLowerCase().replace(/[^a-z0-9.-]/g, '');
+  if (!storeId || !/^[a-z0-9-]+\.jpg$/.test(file)) return res.status(404).end();
+  const root = path.join(__dirname, 'data', 'feira-thumbs');
+  const full = path.join(root, storeId, file);
+  if (!full.startsWith(root)) return res.status(404).end();
+  res.set('Cache-Control', 'public, max-age=86400');
+  res.sendFile(full, (err) => { if (err) res.status(404).end(); });
 });
 
 app.get(['/feira', '/feira/'], feiraGuard, (_req, res) => sendFeiraIndex(res));

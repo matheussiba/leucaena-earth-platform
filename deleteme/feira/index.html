@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,620;0,9..144,700;1,9..144,520;1,9..144,640&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/feira/app.css?v=8" />
+    <link rel="stylesheet" href="/feira/app.css?v=10" />
   </head>
   <body>
     <a class="skip" href="#vitrine">Ir para a banca</a>
@@ -45,7 +45,9 @@
           <button type="button" data-account="orders" class="is-on">Meus pedidos</button>
           <button type="button" data-account="address">Meus endereços</button>
           <button type="button" data-account="week" id="week-nav" hidden>Triagem</button>
+          <button type="button" data-account="bench" id="bench-nav" hidden>Produtos</button>
           <button type="button" data-account="lab" id="lab-nav" hidden>Testar</button>
+          <button type="button" data-account="stores" id="stores-nav" hidden>Lojas</button>
         </aside>
         <div id="orders-main"></div>
       </div>
@@ -87,8 +89,8 @@
               </g>
               <circle cx="60" cy="78" r="3.2" fill="#B8522E"/>
             </svg>
-            <p class="stamp-title">Raiz da Mantiqueira</p>
-            <p class="stamp-sub">Aiuruoca · MG</p>
+            <p class="stamp-title" id="stamp-title">Raiz da Mantiqueira</p>
+            <p class="stamp-sub" id="stamp-sub">Aiuruoca · MG</p>
           </div>
         </div>
 
@@ -99,11 +101,11 @@
           <div class="meta-row">
             <span>
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
-              Aiuruoca, MG
+              <span id="store-place-text">Aiuruoca, MG</span>
             </span>
             <span>
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
-              (73) 99827-3001
+              <span id="store-phone-text">(73) 99827-3001</span>
             </span>
           </div>
           <div class="socials">
@@ -127,7 +129,15 @@
     </section>
 
     <nav class="catbar" aria-label="Categorias">
-      <div class="wrap catbar-scroller" id="catlinks"></div>
+      <div class="wrap catbar-row">
+        <button type="button" class="cat-nudge" id="cat-prev" aria-label="Categorias anteriores">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <div class="catbar-scroller" id="catlinks"></div>
+        <button type="button" class="cat-nudge" id="cat-next" aria-label="Próximas categorias">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
+      </div>
     </nav>
 
     <main class="wrap" id="vitrine">
@@ -148,7 +158,7 @@
     <footer class="site-footer">
       <div class="foot-bar">
         <div class="wrap foot-bar-inner">
-          <p><strong>Raiz da Mantiqueira</strong> <span>(73) 99827-3001</span></p>
+          <p><strong id="foot-store-name">Raiz da Mantiqueira</strong> <span id="foot-phone">(73) 99827-3001</span></p>
           <p>Esta loja funciona no leucaena.earth</p>
         </div>
       </div>
@@ -210,7 +220,7 @@
           <p class="dialog-lead">Use a conta Google da leucaena.earth. A gestão da banca fica só com o admin.</p>
           <form id="test-login" class="test-login">
             <p class="dialog-kicker">Testar uma compra</p>
-            <p class="dialog-lead">Nome <strong>teste</strong> e senha <strong>teste</strong>. Essa conta não administra a banca.</p>
+            <p class="dialog-lead">Nome <strong>teste</strong> e senha <strong>teste</strong>. Essa conta não administra a banca. O produtor entra aqui com o usuário e a senha da loja.</p>
             <label>Nome<input id="test-user" name="username" autocomplete="username" required placeholder="teste" /></label>
             <label>Senha<input id="test-pass" name="password" type="password" autocomplete="current-password" required placeholder="teste" /></label>
             <button type="submit" class="btn-primary btn-block">Entrar para comprar</button>
@@ -267,6 +277,6 @@
     <p id="toast" class="toast" hidden role="status"></p>
     <p id="live" class="visually-hidden" aria-live="polite"></p>
     <noscript><p class="wrap noscript">Ative o JavaScript para buscar, ver a banca e usar o carrinho.</p></noscript>
-    <script src="/feira/app.js?v=8" defer></script>
+    <script src="/feira/app.js?v=10" defer></script>
   </body>
 </html>

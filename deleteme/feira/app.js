@@ -2,13 +2,13 @@
    Lucide-style stroke icons (ISC) for the chrome controls. */
 
 const SECTIONS = [
-  { id: 'ofertas', title: 'Ofertas' },
-  { id: 'organicos', title: 'Diversos Orgânicos Certificados' },
-  { id: 'hortalicas', title: 'Hortaliças, Chás, Frutas, Legumes, Condimentos, Grãos, Sementes e Mudas' },
-  { id: 'agro', title: 'Diversos Agroecológicos, Caipira e Artesanais' },
-  { id: 'chas', title: 'Temperos e Chás Desidratados' },
-  { id: 'polpas', title: 'Polpas de Frutas Sem Adição de Água' },
-  { id: 'bio', title: 'Incenso e Biocosmética' },
+  { id: 'ofertas', title: 'Ofertas da semana', nav: 'Ofertas' },
+  { id: 'organicos', title: 'Orgânicos certificados', nav: 'Orgânicos' },
+  { id: 'hortalicas', title: 'Hortaliças, frutas e grãos', nav: 'Hortaliças' },
+  { id: 'agro', title: 'Artesanais da roça', nav: 'Artesanais' },
+  { id: 'chas', title: 'Chás e temperos', nav: 'Chás' },
+  { id: 'polpas', title: 'Polpas de fruta', nav: 'Polpas' },
+  { id: 'bio', title: 'Cosmética natural', nav: 'Cosmética' },
 ];
 
 const SEAL = {
@@ -350,6 +350,7 @@ const state = {
   triageStep: 'separar',
   triageOrders: [],
   harvest: {},
+  store: null,
   labPeople: [],
   labGreens: 11,
 };
@@ -384,10 +385,56 @@ function productHit(p, q) {
   const blob = norm([p.name, p.blurb, p.editorial || '', p.tag || '', p.unit, sealText].join(' '));
   return blob.includes(q);
 }
+function isOffer(p) {
+  return p.offer === true || (p.compareAt && p.compareAt > p.price);
+}
+function wordsOf(text) {
+  return String(text || '').trim().split(/\s+/).filter(Boolean);
+}
+function clipWords(text, max) {
+  const words = wordsOf(text);
+  return words.length <= max ? String(text || '').trim() : words.slice(0, max).join(' ');
+}
+function inferPack(unit) {
+  const raw = String(unit || '').trim();
+  const low = norm(raw);
+  if (low === 'maco') return { sale: 'maco', netQty: null, netUnit: '' };
+  if (low.includes('duzia')) return { sale: 'duzia', netQty: null, netUnit: '' };
+  if (low === 'caixa') return { sale: 'caixa', netQty: null, netUnit: '' };
+  if (low === 'unidade') return { sale: 'unidade', netQty: null, netUnit: '' };
+  const m = raw.match(/^(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)$/i);
+  if (!m) return { sale: 'unidade', netQty: null, netUnit: '' };
+  const n = Number(m[1].replace(',', '.'));
+  const nu = m[2].toLowerCase() === 'l' ? 'L' : m[2].toLowerCase();
+  if (nu === 'kg') return { sale: 'peso', netQty: n, netUnit: 'kg' };
+  if (nu === 'g') return { sale: 'unidade', netQty: n, netUnit: 'g' };
+  return { sale: 'unidade', netQty: n, netUnit: nu };
+}
+function packOf(p) {
+  if (p.sale) return { sale: p.sale, netQty: p.netQty || null, netUnit: p.netUnit || '' };
+  return inferPack(p.unit);
+}
+function weightText(qty, nu) {
+  if (!qty || !nu) return '';
+  const n = String(qty).replace('.', ',');
+  if (nu === 'kg' || nu === 'L') return `${n} ${nu}`;
+  if (nu === 'ml') return `${n} ml`;
+  return `${n}${nu}`;
+}
+function formatUnit(p) {
+  const pack = packOf(p);
+  const w = weightText(pack.netQty, pack.netUnit);
+  if (pack.sale === 'peso') return w || 'kg';
+  if (pack.sale === 'maco') return w ? `Maço · ${w}` : 'Maço';
+  if (pack.sale === 'duzia') return '1 dúzia';
+  if (pack.sale === 'caixa') return w ? `caixa · ${w}` : 'caixa';
+  if (pack.sale === 'litro') return w || '1 L';
+  return w || 'unidade';
+}
 function visibleItems(section) {
   const q = queryNorm();
   let list = section.id === 'ofertas'
-    ? PRODUCTS.filter((p) => p.compareAt && p.active !== false)
+    ? PRODUCTS.filter((p) => isOffer(p) && p.active !== false)
     : PRODUCTS.filter((p) => p.section === section.id && p.active !== false);
   if (section.id === 'ofertas') {
     list = list.slice().sort((a, b) => (a.offerRank ?? 50) - (b.offerRank ?? 50));
@@ -401,13 +448,17 @@ function isDual(section, p) {
 
 function priceBits(p) {
   const sale = p.compareAt && p.compareAt > p.price;
-  return `<span class="price${sale ? ' is-sale' : ''}">${brl.format(p.price)}</span>${sale ? `<span class="price-old">${brl.format(p.compareAt)}</span>` : ''}<span class="unit">${esc(p.unit)}</span>`;
+  return `<span class="price${sale ? ' is-sale' : ''}">${brl.format(p.price)}</span>${sale ? `<span class="price-old">${brl.format(p.compareAt)}</span>` : ''}<span class="unit">${esc(formatUnit(p))}</span>`;
+}
+function sealLabel(s) {
+  return SEAL[s] || s;
 }
 function sealsHTML(p) {
-  return `<span class="seals">${p.seals.map((s) => `<abbr class="seal" title="${esc(SEAL[s] || s)}">${esc(s)}</abbr>`).join('')}</span>`;
+  return `<span class="seals">${(p.seals || []).map((s) => `<span class="seal">${esc(sealLabel(s))}</span>`).join('')}</span>`;
 }
 function stepperHTML(id) {
   const p = byId(id);
+  if (!p) return '';
   const q = qtyOf(id);
   if (!q) {
     return `<button type="button" class="plus" data-inc="${id}" aria-label="Adicionar ${esc(p.name)} ao carrinho">${icon('plus', 18)}</button>`;
@@ -419,8 +470,18 @@ function stepperHTML(id) {
     <button type="button" data-inc="${id}" aria-label="Aumentar ${esc(p.name)}" ${dis}>${icon('plus', 16)}</button>
   </div>`;
 }
-function mediaHTML(p) {
-  return `<div class="media">${artwork(p)}<div class="stepper-slot" data-stepper="${p.id}">${stepperHTML(p.id)}</div></div>`;
+function currentStoreSlug() {
+  const parts = location.pathname.split('/').filter(Boolean);
+  if (parts[0] === 'feira' && parts[1] === 'loja' && parts[2]) return decodeURIComponent(parts[2]).toLowerCase();
+  return 'raiz';
+}
+function cartStorageKey() {
+  return `${CART_KEY}:${currentStoreSlug()}`;
+}
+function mediaHTML(p, ribbon) {
+  const picture = p.thumb ? `<img class="thumb" src="${esc(p.thumb)}" alt="" />` : artwork(p);
+  const flag = ribbon ? '<span class="offer-flag">Oferta</span>' : '';
+  return `<div class="media">${flag}${picture}<div class="stepper-slot" data-stepper="${p.id}">${stepperHTML(p.id)}</div></div>`;
 }
 function metaHTML(p) {
   return `<button type="button" class="pcard-open" data-open="${p.id}">
@@ -431,8 +492,8 @@ function metaHTML(p) {
     <span class="stock">${stockLabel(p.stock)}</span>
   </button>`;
 }
-function cardHTML(p) {
-  return `<article class="pcard">${mediaHTML(p)}${metaHTML(p)}</article>`;
+function cardHTML(p, ribbon) {
+  return `<article class="pcard">${mediaHTML(p, ribbon)}${metaHTML(p)}</article>`;
 }
 function dualMark(p) {
   if (p.dualWhere === 'ofertas') {
@@ -440,19 +501,19 @@ function dualMark(p) {
   }
   return `<span class="dot" style="background:${p.dot || CLAY}"></span>`;
 }
-function dualHTML(p) {
+function dualHTML(p, ribbon) {
   return `<article class="dual">
     <div class="dual-copy" data-open="${p.id}" tabindex="0">
       <p class="dual-tag">${dualMark(p)}${esc(p.tag || p.name)}</p>
       <p class="dual-text">${esc(p.editorial || p.blurb)}</p>
     </div>
-    <div class="dual-side">${mediaHTML(p)}${metaHTML(p)}</div>
+    <div class="dual-side">${mediaHTML(p, ribbon)}${metaHTML(p)}</div>
   </article>`;
 }
 
 function renderNav() {
   const html = SECTIONS.filter((s) => visibleItems(s).length).map((s) => (
-    `<a href="#${s.id}">${esc(s.title)}</a>`
+    `<a class="cat-pill" href="#${s.id}">${esc(s.nav || s.title)}</a>`
   )).join('');
   document.getElementById('catlinks').innerHTML = html;
 }
@@ -507,7 +568,10 @@ function renderVitrine() {
     const lead = section.id === 'ofertas' && !q
       ? '<p class="section-lead">Preços de colheita, enquanto durar a banca.</p>'
       : '';
-    const cards = items.map((p) => (isDual(section, p) ? dualHTML(p) : cardHTML(p))).join('');
+    const cards = items.map((p) => {
+      const ribbon = section.id !== 'ofertas' && isOffer(p);
+      return isDual(section, p) ? dualHTML(p, ribbon) : cardHTML(p, ribbon);
+    }).join('');
     return `<section class="shelf" id="${section.id}">
       <div class="section-head"><h2 class="section-title">${esc(section.title)}</h2>${lead}</div>
       <div class="grid">${cards}</div>
@@ -547,14 +611,25 @@ function paintUser() {
   document.getElementById('enter-label').textContent = label;
   document.getElementById('enter-btn').setAttribute('aria-label', state.user ? `Conta de ${state.user.name}` : 'Entrar');
   const admin = Boolean(state.user && state.user.admin);
-  document.getElementById('admin-btn').hidden = !admin;
+  const producer = Boolean(state.user && state.user.role === 'producer');
+  const staff = admin || producer;
+  const adminBtn = document.getElementById('admin-btn');
+  adminBtn.hidden = !staff;
+  adminBtn.textContent = producer ? 'Minha loja' : 'Banca';
   document.getElementById('orders-btn').hidden = !state.user;
   const weekNav = document.getElementById('week-nav');
-  if (weekNav) weekNav.hidden = !admin;
+  if (weekNav) weekNav.hidden = !staff;
   const labNav = document.getElementById('lab-nav');
   if (labNav) labNav.hidden = !admin;
+  const storesNav = document.getElementById('stores-nav');
+  if (storesNav) storesNav.hidden = !admin;
+  const benchNav = document.getElementById('bench-nav');
+  if (benchNav) benchNav.hidden = !staff;
   const adminOpen = document.getElementById('admin-open');
-  if (adminOpen) adminOpen.hidden = !admin;
+  if (adminOpen) {
+    adminOpen.hidden = !staff;
+    adminOpen.textContent = producer ? 'Configurar a loja' : 'Gerir produtos';
+  }
 }
 function deliveryById(id) {
   return DELIVERIES.find((d) => d.id === id) || null;
@@ -622,7 +697,7 @@ function renderDrawer() {
       <div class="line-art">${artwork(p)}</div>
       <div>
         <p class="line-name">${esc(p.name)}</p>
-        <p class="line-unit">${esc(p.unit)} · ${brl.format(p.price)}</p>
+        <p class="line-unit">${esc(formatUnit(p))} · ${brl.format(p.price)}</p>
         <div class="stepper-slot stepper-inline" data-stepper="${p.id}">${stepperHTML(p.id)}</div>
       </div>
       <div class="line-end">
@@ -643,7 +718,7 @@ function renderDrawer() {
 }
 
 function persistCart() {
-  try { localStorage.setItem(CART_KEY, JSON.stringify(state.cart)); } catch { /* ignore */ }
+  try { localStorage.setItem(cartStorageKey(), JSON.stringify(state.cart)); } catch { /* ignore */ }
 }
 function setQty(id, qty) {
   const p = byId(id);
@@ -837,33 +912,43 @@ async function loadAddress() {
 }
 async function loadPix() {
   try {
-    const res = await fetch('/feira/api/pix', { cache: 'no-store' });
+    const res = await fetch(`/feira/api/pix?store=${encodeURIComponent(currentStoreSlug())}`, { cache: 'no-store' });
     if (!res.ok) return;
     state.pix = await res.json();
   } catch { /* ignore */ }
 }
 function applyBuyer(data) {
+  const producer = data.role === 'producer';
   state.user = {
     name: data.name,
     email: data.email || '',
     admin: false,
-    guest: true,
+    guest: !producer,
+    role: data.role || 'buyer',
+    storeId: data.storeId || '',
+    storeSlug: data.storeSlug || '',
     buyerId: data.buyerId,
     token: data.token,
   };
   writeSession({
     admin: false,
-    guest: true,
+    guest: !producer,
+    role: state.user.role,
+    storeId: state.user.storeId,
+    storeSlug: state.user.storeSlug,
     name: data.name,
     email: data.email || '',
     buyerId: data.buyerId,
     token: data.token,
   });
   paintUser();
+  if (producer && data.storeSlug && currentStoreSlug() !== data.storeSlug) {
+    location.assign(`/feira/loja/${encodeURIComponent(data.storeSlug)}`);
+  }
 }
 function showAccount(tab, orderId) {
   if (tab === 'shop') {
-    document.body.classList.remove('is-account');
+    document.body.classList.remove('is-account', 'is-bench');
     document.getElementById('orders-screen').hidden = true;
     return;
   }
@@ -872,13 +957,14 @@ function showAccount(tab, orderId) {
     return;
   }
   document.body.classList.add('is-account');
+  document.body.classList.toggle('is-bench', tab === 'bench');
   document.getElementById('orders-screen').hidden = false;
   document.querySelectorAll('[data-account]').forEach((btn) => {
     btn.classList.toggle('is-on', btn.dataset.account === tab);
   });
   if (tab === 'address') renderAddressBook();
   else if (tab === 'week') {
-    if (!state.user.admin) {
+    if (!state.user.admin && state.user.role !== 'producer') {
       renderOrdersList();
       return;
     }
@@ -893,6 +979,21 @@ function showAccount(tab, orderId) {
     }
     if (location.hash !== '#testar') history.replaceState(null, '', '#testar');
     renderLab();
+  } else if (tab === 'stores') {
+    if (!state.user.admin) {
+      renderOrdersList();
+      return;
+    }
+    if (location.hash !== '#lojas') history.replaceState(null, '', '#lojas');
+    renderStores();
+  } else if (tab === 'bench') {
+    if (!state.user.admin && state.user.role !== 'producer') {
+      renderOrdersList();
+      return;
+    }
+    if (location.hash !== '#produtos') history.replaceState(null, '', '#produtos');
+    adminDraft = PRODUCTS.map((p) => normalizeDraft({ ...p, seals: [...(p.seals || [])] }));
+    loadPix().then(() => renderAdmin());
   } else if (orderId) renderOrderDetail(orderId);
   else renderOrdersList();
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -912,9 +1013,10 @@ async function renderOrdersList() {
     const res = await fetch('/feira/api/orders', { headers: buyerAuthHeaders(), cache: 'no-store' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Não foi possível carregar os pedidos.');
-    state.ordersAdmin = Boolean(data.admin);
+    const staff = Boolean(data.staff || data.admin);
+    state.ordersAdmin = staff;
     const orders = data.orders || [];
-    const title = data.admin ? 'Pedidos da banca' : 'Pedidos';
+    const title = data.admin ? 'Pedidos da banca' : (staff ? 'Pedidos da loja' : 'Pedidos');
     if (!orders.length) {
       main.innerHTML = `<div class="orders-card"><div class="orders-head"><h2>${title}</h2></div><p class="orders-empty">Nenhum pedido ainda. Reserve na banca para ver a encomenda aqui.</p></div>`;
       return;
@@ -926,11 +1028,11 @@ async function renderOrdersList() {
           <th>Pedido</th><th>Loja</th><th>Total</th><th>A receber</th><th>Entrega</th><th>Feito em</th><th>Data entrega</th><th>Forma</th>
         </tr></thead>
         <tbody>${orders.map((order) => `<tr>
-          <td><div class="order-actions"><button type="button" class="order-badge" data-order="${esc(order.id)}">#${esc(order.number)}</button>${order.lab ? '<em class="lab-tag">Teste</em>' : ''}${data.admin ? '' : `<button type="button" class="repeat-link" data-repeat="${esc(order.id)}">Repetir compra</button>`}</div></td>
+          <td><div class="order-actions"><button type="button" class="order-badge" data-order="${esc(order.id)}">#${esc(order.number)}</button>${order.lab ? '<em class="lab-tag">Teste</em>' : ''}${order.archived ? '<em class="lab-tag">Arquivado</em>' : ''}${staff ? '' : `<button type="button" class="repeat-link" data-repeat="${esc(order.id)}">Repetir compra</button>`}</div></td>
           <td><div class="store-cell"><img src="/img/leucaena-earth-logo.png" alt="" /><span>${esc(order.store)}</span></div></td>
           <td>${brl.format(order.total)}</td>
           <td><span class="pay-pill">${brl.format(order.total)} <span>(PIX)</span></span></td>
-          <td>${statusControl(order, data.admin)}</td>
+          <td>${statusControl(order, staff)}</td>
           <td>${esc(fmtDay(order.createdAt))}</td>
           <td>${esc(order.delivery && order.delivery.title)}</td>
           <td>${esc(order.delivery && order.delivery.method)}</td>
@@ -990,7 +1092,7 @@ async function renderOrderDetail(id) {
         <div class="order-block">
           <button type="button" class="order-whatsapp back-orders" data-account-back>Pedidos</button>
           <h2 class="order-total">Pedido #${esc(order.number)} · ${esc(fmtWhen(order.createdAt))}</h2>
-          ${data.admin ? '' : `<button type="button" class="order-whatsapp" id="repeat-order">Repetir compra</button>
+          ${(data.staff || data.admin) ? '' : `<button type="button" class="order-whatsapp" id="repeat-order">Repetir compra</button>
           <p class="repeat-note">A banca atualiza o estoque toda semana. O que acabou não volta para o carrinho.</p>`}
           <button type="button" class="order-whatsapp" id="order-whatsapp">Enviar cópia do pedido para o WhatsApp</button>
           <hr />
@@ -1034,7 +1136,7 @@ async function renderOrderDetail(id) {
         <p>Locais de entrega: <strong>${esc(order.delivery.place)}</strong></p>
         ${route ? `<p>${esc(route.note).replace(/\n/g, '<br />')}</p>` : ''}
         <p class="order-kicker">Status</p>
-        ${statusControl(order, data.admin)}
+        ${statusControl(order, Boolean(data.staff || data.admin))}
       </aside>
     </div>`;
     state.repeatSource = order;
@@ -1068,6 +1170,7 @@ async function submitOrder(form) {
       body: JSON.stringify({
         deliveryId: state.delivery && state.delivery.id,
         address,
+        storeId: (state.store && state.store.id) || currentStoreSlug(),
         items: state.cart.map((line) => {
           const product = byId(line.id);
           return { id: line.id, qty: line.qty, name: product && product.name, unit: product && product.unit, price: product && product.price };
@@ -1133,7 +1236,7 @@ async function patchOrder(id, body) {
 }
 
 function applyRepeat(order) {
-  if (state.user && state.user.admin) return;
+  if (state.user && (state.user.admin || state.user.role === 'producer')) return;
   const kept = [];
   const missing = [];
   const trimmed = [];
@@ -1167,7 +1270,7 @@ function applyRepeat(order) {
   document.getElementById('live').textContent = bits.join(' ');
 }
 async function repeatFromId(id) {
-  if (state.user && state.user.admin) return;
+  if (state.user && (state.user.admin || state.user.role === 'producer')) return;
   try {
     const res = await fetch(`/feira/api/orders/${id}`, { headers: buyerAuthHeaders(), cache: 'no-store' });
     const data = await res.json();
@@ -1358,9 +1461,25 @@ function renderEntregar(orders) {
   return `${cities}
     <button type="button" class="btn-primary" data-advance-ready ${readyCount ? '' : 'disabled'}>Tudo OK — seguir para Entrega${readyCount && !allReady ? ` (${readyCount})` : ''}</button>`;
 }
-function renderEntrega(orders) {
-  if (!orders.length) return '<p class="orders-empty">Nenhuma cesta pronta para sair. Elas chegam aqui depois do OK em A entregar.</p>';
-  const cities = groupByCity(orders).map((city) => `
+function receivedRow(order) {
+  const address = order.address || {};
+  const done = order.stage === 'entregue';
+  return `<label class="stop-row deliver-row${done ? ' is-on' : ''}">
+    <input type="checkbox" data-delivered="${esc(order.id)}"${done ? ' checked disabled' : ''} />
+    <span><strong>${esc(address.name || 'Cliente')}</strong> <em>#${esc(order.number)} · ${esc(address.city || '')}</em></span>
+  </label>`;
+}
+function archiveRow(order) {
+  const address = order.address || {};
+  return `<label class="stop-row">
+    <input type="checkbox" data-archive="${esc(order.id)}" />
+    <span><strong>${esc(address.name || 'Cliente')}</strong> <em>#${esc(order.number)} · ${esc(address.city || '')}</em></span>
+  </label>`;
+}
+function renderEntrega(pending, finished) {
+  const done = finished || [];
+  if (!pending.length && !done.length) return '<p class="orders-empty">Nenhuma cesta pronta para sair. Elas chegam aqui depois do OK em A entregar.</p>';
+  const cities = pending.length ? groupByCity(pending).map((city) => `
     <fieldset class="city-block" data-city-box>
       <legend><label><input type="checkbox" data-city checked /> ${esc(city.city)}${city.state ? ` · ${esc(city.state)}` : ''}</label></legend>
       ${city.orders.map((order) => {
@@ -1375,14 +1494,9 @@ function renderEntrega(orders) {
           </span>
         </label>`;
       }).join('')}
-    </fieldset>`).join('');
-  const delivered = orders.map((order) => {
-    const address = order.address || {};
-    return `<label class="stop-row deliver-row">
-      <input type="checkbox" data-delivered="${esc(order.id)}" />
-      <span><strong>${esc(address.name || 'Cliente')}</strong> <em>#${esc(order.number)} · ${esc(address.city || '')}</em></span>
-    </label>`;
-  }).join('');
+    </fieldset>`).join('') : '<p class="orders-empty">Ninguém nesta fila. Quem já recebeu está na sanfona de baixo.</p>';
+  const received = pending.concat(done).map(receivedRow).join('');
+  const archive = done.map(archiveRow).join('') || '<p class="orders-empty">Nenhum pedido entregue esperando arquivo.</p>';
   return `<details class="triage-fold" open>
       <summary>Rota</summary>
       <p>Escolha as cidades ou só alguns clientes. A rota sai de Aiuruoca e o Google reordena as paradas para encurtar o caminho. Dois pedidos da mesma pessoa, no mesmo número, viram uma parada só.</p>
@@ -1392,7 +1506,14 @@ function renderEntrega(orders) {
     </details>
     <details class="triage-fold">
       <summary>Quem já recebeu</summary>
-      <div class="deliver-list">${delivered}</div>
+      <div class="deliver-list">${received}</div>
+    </details>
+    <details class="triage-fold">
+      <summary>Limpar registros</summary>
+      <p>Escolha os pedidos que já terminaram. Arquivar tira da fila e guarda o registro. Nada é apagado.</p>
+      <label class="stop-row"><input type="checkbox" data-archive-all /> <span><strong>Selecionar todos</strong></span></label>
+      <div id="archive-list">${archive}</div>
+      <button type="button" class="btn-primary" id="archive-go">Arquivar selecionados</button>
     </details>`;
 }
 function personStopKey(order) {
@@ -1440,10 +1561,11 @@ function paintRouteResult(ids) {
     <a class="btn-primary week-map" href="${esc(url)}" target="_blank" rel="noopener">Abrir rota no Google Maps</a>`;
 }
 async function triagePost(body) {
+  const payload = { ...body, storeId: (state.store && state.store.id) || currentStoreSlug() };
   const res = await fetch('/feira/api/triage', {
     method: 'POST',
     headers: buyerAuthHeaders(),
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Não foi possível atualizar a triagem.');
@@ -1527,6 +1649,125 @@ function applyPickAll(on) {
   refreshSepararButton();
   triagePost({ op: 'stock-all', on }).catch((err) => toast(err.message || 'Não atualizou.'));
 }
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Não leu a foto.'));
+    reader.readAsDataURL(blob);
+  });
+}
+async function shrinkThumb(file) {
+  const bitmap = await createImageBitmap(file);
+  const max = 480;
+  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#F7F4EE';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  if (bitmap.close) bitmap.close();
+  let quality = 0.72;
+  let blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+  while (blob && blob.size > 90000 && quality > 0.42) {
+    quality = Math.round((quality - 0.1) * 100) / 100;
+    blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+  }
+  if (!blob || blob.size > 120000) throw new Error('Essa foto continua pesada demais para o thumbnail.');
+  return blobToDataUrl(blob);
+}
+async function shrinkAndSaveThumb(file, productId, index) {
+  const note = () => document.getElementById('admin-status');
+  if (note()) note().textContent = 'Afinando a foto…';
+  try {
+    const jpeg = await shrinkThumb(file);
+    const res = await fetch('/feira/api/thumb', {
+      method: 'POST',
+      headers: buyerAuthHeaders(),
+      body: JSON.stringify({
+        storeId: (state.store && state.store.id) || currentStoreSlug(),
+        productId,
+        jpeg,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não guardou a foto.');
+    if (adminDraft[index]) adminDraft[index].thumb = data.thumb;
+    const live = byId(productId);
+    if (live) live.thumb = data.thumb;
+    renderVitrine();
+    renderAdmin();
+    const status = document.getElementById('admin-status');
+    if (status) status.textContent = 'Thumbnail leve guardado. Ele aparece só no cartão do produto.';
+  } catch (err) {
+    renderAdmin();
+    const status = document.getElementById('admin-status');
+    if (status) status.textContent = err.message || 'Não guardou a foto.';
+  }
+}
+async function renderStores() {
+  const main = document.getElementById('orders-main');
+  main.innerHTML = '<div class="orders-card"><div class="orders-empty">Abrindo as lojas…</div></div>';
+  try {
+    const res = await fetch('/feira/api/stores', { headers: buyerAuthHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não abriu as lojas.');
+    const rows = (data.stores || []).map((store) => `
+      <li>
+        <strong>${esc(store.name)}</strong>
+        <em>${esc(store.city || '')}</em>
+        <span>${store.producer ? `Produtor ${esc(store.producer.username)}` : 'Sua banca'}</span>
+        ${store.template ? '<a href="/feira/">Abrir</a>' : `<a href="/feira/loja/${esc(store.slug)}">Abrir loja</a>`}
+      </li>`).join('');
+    main.innerHTML = `<div class="orders-card"><div class="order-block">
+      <h2 class="order-total">Lojas</h2>
+      <p>Cada produtor recebe uma cópia desta banca e a senha que você escolher. A foto de cada produto vira um thumbnail leve.</p>
+      <form id="store-create-form" class="address-form">
+        <label>Nome da loja<input name="name" required maxlength="80" /></label>
+        <label>Cidade<input name="city" required maxlength="80" placeholder="Cidade, UF" /></label>
+        <label>Usuário do produtor<input name="username" required maxlength="32" autocapitalize="none" /></label>
+        <label>Senha<input name="password" type="text" required minlength="4" maxlength="80" autocomplete="off" /></label>
+        <label>Telefone<input name="phone" maxlength="30" /></label>
+        <button type="submit" class="btn-primary">Criar loja</button>
+      </form>
+      <ul class="store-list">${rows}</ul>
+    </div></div>`;
+  } catch (err) {
+    main.innerHTML = `<div class="orders-card"><p class="orders-empty">${esc(err.message || 'Sem conexão.')}</p></div>`;
+  }
+}
+async function createStore(form) {
+  const data = new FormData(form);
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    const res = await fetch('/feira/api/stores', {
+      method: 'POST',
+      headers: buyerAuthHeaders(),
+      body: JSON.stringify({
+        name: data.get('name'),
+        city: data.get('city'),
+        username: data.get('username'),
+        password: data.get('password'),
+        phone: data.get('phone'),
+        products: PRODUCTS.map((product) => {
+          const copy = { ...product, seals: [...(product.seals || [])] };
+          delete copy.thumb;
+          return copy;
+        }),
+      }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Não criou a loja.');
+    toast(`Loja criada. Passe o usuário ${body.store.producer.username} e a senha que você digitou.`);
+    renderStores();
+  } catch (err) {
+    toast(err.message || 'Não criou a loja.');
+    button.disabled = false;
+  }
+}
 async function renderTriage() {
   const main = document.getElementById('orders-main');
   const step = state.triageStep || 'separar';
@@ -1534,7 +1775,8 @@ async function renderTriage() {
     main.innerHTML = '<div class="orders-card"><div class="orders-empty">Abrindo a triagem…</div></div>';
   }
   try {
-    const res = await fetch('/feira/api/triage', { headers: buyerAuthHeaders(), cache: 'no-store' });
+    const storeKey = (state.store && state.store.id) || currentStoreSlug();
+    const res = await fetch(`/feira/api/triage?store=${encodeURIComponent(storeKey)}`, { headers: buyerAuthHeaders(), cache: 'no-store' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Não foi possível abrir a triagem.');
     state.triageOrders = data.orders || [];
@@ -1543,12 +1785,12 @@ async function renderTriage() {
     const intro = {
       separar: 'Some o que as encomendas pedem e anote quantos você tem em mãos. A diferença fica para distribuir nas cestas.',
       entregar: 'Cestas de cada cliente, por cidade. Separado fica riscado. O que faltou fica cinza, e a quantidade não passa do que está em mãos.',
-      entrega: 'Monte a rota e marque quem já recebeu. Quem recebe sai desta fila.',
+      entrega: 'Monte a rota, marque quem já recebeu e arquive os pedidos terminados. Arquivar guarda o registro.',
     }[step];
     let body = '';
     if (step === 'separar') body = renderSeparar();
     else if (step === 'entregar') body = renderEntregar(orders);
-    else body = renderEntrega(orders);
+    else body = renderEntrega(orders, (state.triageOrders || []).filter((order) => order.stage === 'entregue'));
     main.innerHTML = `<div class="orders-card"><div class="order-block triage">
       ${triageBar(step)}
       <h2 class="order-total">${esc(TRIAGE_STEPS.find(([id]) => id === step)[1])}</h2>
@@ -1723,7 +1965,7 @@ async function clearLab() {
 }
 function loadCart() {
   try {
-    const raw = JSON.parse(localStorage.getItem(CART_KEY) || '[]');
+    const raw = JSON.parse(localStorage.getItem(cartStorageKey()) || '[]');
     if (!Array.isArray(raw)) return [];
     return raw.filter((l) => l && byId(l.id) && l.qty > 0).map((l) => ({
       id: l.id,
@@ -1760,6 +2002,26 @@ async function fetchMe(token) {
     return null;
   }
 }
+function paintStore(store) {
+  if (!store) return;
+  state.store = store;
+  STORE.name = store.name || STORE.name;
+  STORE.city = store.city || STORE.city;
+  STORE.phone = store.phone || STORE.phone;
+  if (store.whatsapp) STORE.whatsapp = String(store.whatsapp).replace(/\D/g, '');
+  const set = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  set('store-name', STORE.name);
+  set('stamp-title', STORE.name);
+  set('stamp-sub', STORE.city);
+  set('store-place-text', STORE.city);
+  set('store-phone-text', STORE.phone);
+  set('foot-store-name', STORE.name);
+  set('foot-phone', STORE.phone);
+  document.title = `${STORE.name} · Feira · leucaena.earth`;
+}
 function applyCatalog(list) {
   PRODUCTS.splice(0, PRODUCTS.length, ...list.map((p) => ({ ...p, seals: [...(p.seals || [])] })));
   PRODUCT_MAP.clear();
@@ -1768,9 +2030,10 @@ function applyCatalog(list) {
 }
 async function loadCatalog() {
   try {
-    const res = await fetch('/feira/api/catalog', { cache: 'no-store' });
+    const res = await fetch(`/feira/api/catalog?store=${encodeURIComponent(currentStoreSlug())}`, { cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
+    if (data.store) paintStore(data.store);
     if (Array.isArray(data.products) && data.products.length) applyCatalog(data.products);
   } catch { /* keep the seed */ }
 }
@@ -1843,7 +2106,20 @@ async function adoptUser() {
       });
       if (res.ok) {
         const me = await res.json();
-        state.user = { ...session, ...me, admin: false, guest: true, token: session.token };
+        const producer = me.role === 'producer' || session.role === 'producer';
+        state.user = {
+          ...session,
+          ...me,
+          admin: false,
+          guest: !producer,
+          role: me.role || session.role || 'buyer',
+          storeId: me.storeId || session.storeId || '',
+          storeSlug: me.storeSlug || session.storeSlug || '',
+          token: session.token,
+        };
+        if (producer && state.user.storeSlug && currentStoreSlug() !== state.user.storeSlug) {
+          location.replace(`/feira/loja/${encodeURIComponent(state.user.storeSlug)}`);
+        }
         return;
       }
     } catch { /* ignore */ }
@@ -1857,45 +2133,133 @@ async function adoptUser() {
 }
 
 const ADMIN_SECTIONS = [
-  ['organicos', 'Orgânicos'],
-  ['hortalicas', 'Hortaliças'],
-  ['agro', 'Agroecológicos'],
-  ['chas', 'Temperos e chás'],
-  ['polpas', 'Polpas'],
-  ['bio', 'Biocosmética'],
+  ['organicos', 'Orgânicos certificados'],
+  ['hortalicas', 'Hortaliças, frutas e grãos'],
+  ['agro', 'Artesanais da roça'],
+  ['chas', 'Chás e temperos'],
+  ['polpas', 'Polpas de fruta'],
+  ['bio', 'Cosmética natural'],
 ];
-function adminCard(p, i) {
+const SALE_OPTS = [
+  ['unidade', 'Unidade'],
+  ['peso', 'Por peso'],
+  ['maco', 'Maço'],
+  ['duzia', 'Dúzia'],
+  ['caixa', 'Caixa'],
+  ['litro', 'Litro'],
+];
+function normalizeDraft(p) {
+  const pack = packOf(p);
+  return {
+    ...p,
+    seals: [...(p.seals || [])],
+    sale: pack.sale,
+    netQty: pack.netQty,
+    netUnit: pack.netUnit || '',
+    offer: isOffer(p),
+    editorial: clipWords(p.editorial || '', 35),
+    unit: formatUnit({ ...p, sale: pack.sale, netQty: pack.netQty, netUnit: pack.netUnit || '' }),
+  };
+}
+function benchPreview(p) {
+  const parts = [];
+  if (isOffer(p)) {
+    const offerView = p.dualWhere === 'ofertas' ? dualHTML(p, false) : cardHTML(p, false);
+    parts.push(`<p class="bench-note">Ofertas da semana</p><div class="bench-stage">${offerView}</div>`);
+  }
+  if (p.dualWhere && p.dualWhere !== 'ofertas') {
+    parts.push(`<p class="bench-note">Destaque na categoria</p><div class="bench-stage">${dualHTML(p, isOffer(p))}</div>`);
+  } else {
+    parts.push(`<p class="bench-note">${isOffer(p) ? 'Na categoria, com a faixa Oferta' : 'Na categoria'}</p><div class="bench-stage">${cardHTML(p, isOffer(p))}</div>`);
+  }
+  return parts.join('');
+}
+function benchRow(p, i) {
   const sectionOpts = ADMIN_SECTIONS.map(([id, label]) => (
     `<option value="${id}"${p.section === id ? ' selected' : ''}>${label}</option>`
   )).join('');
-  const seal = (p.seals && p.seals[0]) || 'ORG';
-  const sealOpts = ['ORG', 'AE', 'ART', 'PANC', 'VV'].map((s) => (
-    `<option value="${s}"${seal === s ? ' selected' : ''}>${s}</option>`
+  const saleOpts = SALE_OPTS.map(([id, label]) => (
+    `<option value="${id}"${p.sale === id ? ' selected' : ''}>${label}</option>`
   )).join('');
-  return `<article class="admin-card" data-i="${i}">
-    <div class="admin-grid">
-      <label>Nome<input data-f="name" value="${esc(p.name)}" /></label>
-      <label>Seção<select data-f="section">${sectionOpts}</select></label>
-      <label>Preço<input data-f="price" inputmode="decimal" value="${p.price}" /></label>
-      <label>De (desconto)<input data-f="compareAt" inputmode="decimal" value="${p.compareAt ?? ''}" placeholder="vazio" /></label>
-      <label>Estoque<input data-f="stock" inputmode="numeric" value="${p.stock}" /></label>
+  const netOpts = [['', 'Sem peso'], ['g', 'g'], ['kg', 'kg'], ['ml', 'ml'], ['L', 'L']].map(([id, label]) => (
+    `<option value="${id}"${(p.netUnit || '') === id ? ' selected' : ''}>${label}</option>`
+  )).join('');
+  const tags = Object.entries(SEAL).map(([id, label]) => (
+    `<label><input type="checkbox" data-f="seal" value="${id}"${(p.seals || []).includes(id) ? ' checked' : ''} /> ${esc(label)}</label>`
+  )).join('');
+  const custom = (p.seals || []).filter((s) => !SEAL[s]).map((s) => (
+    `<button type="button" class="tag-chip" data-untag="${esc(s)}">${esc(s)} ×</button>`
+  )).join('');
+  const words = wordsOf(p.editorial).length;
+  return `<article class="bench-row" data-i="${i}">
+    <div class="bench-fields">
+      <div class="admin-grid">
+        <label>Nome<input data-f="name" value="${esc(p.name)}" /></label>
+        <label>Categoria<select data-f="section">${sectionOpts}</select></label>
+        <label>Preço<input data-f="price" inputmode="decimal" value="${p.price}" /></label>
+        <label>De, preço cheio<input data-f="compareAt" inputmode="decimal" value="${p.compareAt ?? ''}" placeholder="vazio" /></label>
+        <label>Estoque<input data-f="stock" inputmode="numeric" value="${p.stock}" /></label>
+        <label>Como vende<select data-f="sale">${saleOpts}</select></label>
+        <label>Quantidade<input data-f="netQty" inputmode="decimal" value="${p.netQty ?? ''}" placeholder="200" /></label>
+        <label>Peso ou volume<select data-f="netUnit">${netOpts}</select></label>
+      </div>
+      <p class="hint">Geleia: unidade e 200 g. Esponja: unidade e sem peso. Banana: por peso, 1 kg. Na banca aparece como <strong data-unit-now>${esc(formatUnit(p))}</strong>.</p>
+      <div class="tag-picks">${tags}</div>
+      <div class="tag-custom">${custom}</div>
+      <div class="admin-grid">
+        <label>Nova tag<input data-f="newtag" maxlength="40" placeholder="Sem glúten" /></label>
+        <button type="button" class="btn-ghost" data-add-tag>Adicionar tag</button>
+      </div>
+      <div class="admin-checks">
+        <label><input type="checkbox" data-f="active"${p.active === false ? '' : ' checked'} /> À venda</label>
+        <label><input type="checkbox" data-f="offer"${p.offer ? ' checked' : ''} /> Oferta da semana</label>
+        <label><input type="checkbox" data-f="destaque"${p.dualWhere ? ' checked' : ''} /> Destaque</label>
+      </div>
+      <div class="admin-wide"><label>Frase curta<textarea data-f="blurb">${esc(p.blurb || '')}</textarea></label></div>
+      ${p.dualWhere ? `<div class="admin-wide"><label>Texto do destaque, até 35 palavras<textarea data-f="editorial">${esc(p.editorial || '')}</textarea></label><p class="hint" data-words>${words}/35</p></div>` : ''}
+      <div class="admin-wide"><label>Foto do thumbnail<input type="file" accept="image/*" data-photo="${esc(p.id)}" /></label></div>
+      ${p.thumb ? `<img class="admin-thumb" alt="" src="${esc(p.thumb)}" />` : '<p class="hint">Sem foto, o desenho fica no cartão. A foto enviada é reduzida para um thumbnail leve.</p>'}
+      <button type="button" class="linkish" data-admin-remove="${i}">Remover</button>
     </div>
-    <div class="admin-grid">
-      <label>Unidade<input data-f="unit" value="${esc(p.unit || '')}" /></label>
-      <label>Selo<select data-f="seal">${sealOpts}</select></label>
-    </div>
-    <div class="admin-checks">
-      <label><input type="checkbox" data-f="active"${p.active === false ? '' : ' checked'} /> À venda</label>
-      <label><input type="checkbox" data-f="destaque"${p.dualWhere ? ' checked' : ''} /> Destaque</label>
-    </div>
-    <div class="admin-wide"><label>Texto<textarea data-f="blurb">${esc(p.blurb || '')}</textarea></label></div>
-    <button type="button" class="linkish" data-admin-remove="${i}">Remover</button>
+    <div class="bench-preview" data-preview>${benchPreview(p)}</div>
   </article>`;
+}
+function paintBenchPreview(index) {
+  const p = adminDraft[index];
+  const row = document.querySelector(`.bench-row[data-i="${index}"]`);
+  if (!p || !row) return;
+  p.unit = formatUnit(p);
+  const preview = row.querySelector('[data-preview]');
+  if (preview) preview.innerHTML = benchPreview(p);
+  const now = row.querySelector('[data-unit-now]');
+  if (now) now.textContent = formatUnit(p);
+  const words = row.querySelector('[data-words]');
+  if (words) words.textContent = `${wordsOf(p.editorial).length}/35`;
 }
 function renderAdmin() {
   const pix = state.pix || {};
-  const body = document.getElementById('admin-body');
-  body.innerHTML = `<form id="admin-pix" class="admin-pix">
+  const store = state.store || { id: 'raiz', name: STORE.name, city: STORE.city, phone: STORE.phone, whatsapp: STORE.whatsapp };
+  const main = document.getElementById('orders-main');
+  const y = window.scrollY;
+  main.innerHTML = `<div class="bench">
+    <div class="bench-bar">
+      <div>
+        <h2 class="order-total">Produtos</h2>
+        <p>O cartão ao lado é o que a pessoa vê na banca. A foto vira um thumbnail leve.</p>
+      </div>
+      <button type="button" class="btn-ghost" id="admin-add">Novo item</button>
+      <button type="button" class="btn-primary" id="admin-save">Salvar banca</button>
+    </div>
+    <p id="admin-status" class="hint"></p>
+    <form id="store-profile" class="admin-pix">
+      <h3>A loja</h3>
+      <label>Nome<input name="name" value="${esc(store.name || '')}" maxlength="80" required /></label>
+      <label>Cidade<input name="city" value="${esc(store.city || '')}" maxlength="80" required /></label>
+      <label>Telefone<input name="phone" value="${esc(store.phone || '')}" maxlength="30" /></label>
+      <label>WhatsApp, só números<input name="whatsapp" value="${esc(store.whatsapp || '')}" maxlength="20" /></label>
+      <button type="submit" class="btn-primary">Salvar loja</button>
+    </form>
+    <form id="admin-pix" class="admin-pix">
       <h3>Pix da banca</h3>
       <label>Nome da conta<input name="name" value="${esc(pix.name || '')}" maxlength="80" /></label>
       <label>Chave Pix<input name="key" value="${esc(pix.key || '')}" maxlength="120" /></label>
@@ -1906,19 +2270,25 @@ function renderAdmin() {
       </label>
       <button type="submit" class="btn-primary">Salvar Pix</button>
     </form>
-    <div class="admin-tools">
-      <button type="button" class="btn-primary" id="admin-add">Novo item</button>
-      <button type="button" class="btn-primary" id="admin-save">Salvar banca</button>
-    </div>
-    <p id="admin-status" class="hint"></p>
-    <div class="admin-list">${adminDraft.map(adminCard).join('')}</div>`;
+    <div class="bench-list">${(adminDraft || []).map(benchRow).join('')}</div>
+  </div>`;
+  window.scrollTo(0, y);
+}
+function placeDestaque(p) {
+  if (!p.dualWhere) return;
+  p.dualWhere = p.offer ? 'ofertas' : p.section;
+  p.tag = String(p.name || 'DESTAQUE').toUpperCase();
+  p.editorial = clipWords(p.editorial || p.blurb || p.name || '', 35);
+  p.dot = p.dot || '#B8522E';
 }
 function patchDraft(index, field, el) {
   const p = adminDraft[index];
-  if (!p) return;
-  if (field === 'price' || field === 'stock') {
+  if (!p || field === 'newtag') return;
+  if (field === 'price' || field === 'stock' || field === 'netQty') {
     const n = Number(String(el.value).replace(',', '.'));
-    if (Number.isFinite(n)) p[field] = field === 'stock' ? Math.round(n) : n;
+    if (field === 'netQty') p.netQty = Number.isFinite(n) && n > 0 ? n : null;
+    else if (Number.isFinite(n)) p[field] = field === 'stock' ? Math.round(n) : n;
+    p.unit = formatUnit(p);
     return;
   }
   if (field === 'compareAt') {
@@ -1927,56 +2297,75 @@ function patchDraft(index, field, el) {
       const n = Number(String(el.value).replace(',', '.'));
       p.compareAt = Number.isFinite(n) ? n : null;
     }
+    if (p.compareAt && p.compareAt > p.price) p.offer = true;
     return;
   }
   if (field === 'section') {
     p.section = el.value;
-    if (p.dualWhere) p.dualWhere = el.value;
+    placeDestaque(p);
+    return;
+  }
+  if (field === 'sale' || field === 'netUnit') {
+    p[field] = el.value;
+    if (field === 'netUnit' && !el.value) p.netQty = null;
+    p.unit = formatUnit(p);
     return;
   }
   if (field === 'seal') {
-    p.seals = [el.value];
+    const row = el.closest('.bench-row');
+    const preset = [...row.querySelectorAll('[data-f="seal"]:checked')].map((box) => box.value);
+    const custom = (p.seals || []).filter((s) => !SEAL[s]);
+    p.seals = preset.concat(custom);
     return;
   }
   if (field === 'active') {
     p.active = el.checked;
     return;
   }
+  if (field === 'offer') {
+    p.offer = el.checked;
+    if (!el.checked) p.compareAt = null;
+    placeDestaque(p);
+    return;
+  }
   if (field === 'destaque') {
     if (el.checked) {
       p.dualWhere = p.section;
-      p.tag = (p.tag || p.name || 'DESTAQUE').toUpperCase();
-      p.editorial = p.editorial || p.blurb || p.name;
-      p.dot = p.dot || '#B8522E';
+      placeDestaque(p);
     } else {
       delete p.dualWhere;
     }
     return;
   }
+  if (field === 'editorial') {
+    const clipped = clipWords(el.value, 35);
+    p.editorial = clipped;
+    if (el.value !== clipped) el.value = clipped;
+    return;
+  }
   p[field] = el.value;
-  if (field === 'name' && p.dualWhere) p.tag = String(el.value || 'DESTAQUE').toUpperCase();
+  if (field === 'name') placeDestaque(p);
+  if (field === 'sale' || field === 'netQty' || field === 'netUnit') p.unit = formatUnit(p);
 }
 async function openAdmin() {
-  if (!state.user || !state.user.admin) return;
-  adminDraft = PRODUCTS.map((p) => ({ ...p, seals: [...(p.seals || [])] }));
-  await loadPix();
-  renderAdmin();
-  openLayer('modal-admin');
+  if (!state.user || (!state.user.admin && state.user.role !== 'producer')) return;
+  showAccount('bench');
 }
 async function saveAdmin() {
   const status = document.getElementById('admin-status');
   status.textContent = 'Salvando…';
   try {
+    adminDraft.forEach((p) => {
+      p.unit = formatUnit(p);
+      if (p.dualWhere) p.editorial = clipWords(p.editorial, 35);
+    });
     const res = await fetch('/feira/api/catalog', {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ''}`,
-      },
-      body: JSON.stringify({ products: adminDraft }),
+      headers: buyerAuthHeaders(),
+      body: JSON.stringify({ products: adminDraft, storeId: (state.store && state.store.id) || currentStoreSlug() }),
     });
     if (!res.ok) {
-      status.textContent = 'Não salvou. Entre de novo como msb.';
+      status.textContent = 'Não salvou. Entre de novo como quem cuida desta loja.';
       return;
     }
     const data = await res.json();
@@ -1996,7 +2385,7 @@ function openAuth() {
   if (state.user) {
     inn.hidden = true;
     out.hidden = false;
-    const role = state.user.admin ? ' Você administra a banca.' : '';
+    const role = state.user.admin ? ' Você administra a banca.' : (state.user.role === 'producer' ? ' Você cuida desta loja.' : '');
     document.getElementById('auth-hello').textContent = `Você entrou como ${state.user.name}.${role}`;
     document.getElementById('auth-title').textContent = 'Sua entrada';
   } else {
@@ -2037,6 +2426,12 @@ async function boot() {
     qInput.focus();
   });
 
+  const nudgeCat = (dir) => {
+    const bar = document.getElementById('catlinks');
+    if (bar) bar.scrollBy({ left: dir * 220, behavior: 'smooth' });
+  };
+  document.getElementById('cat-prev').addEventListener('click', () => nudgeCat(-1));
+  document.getElementById('cat-next').addEventListener('click', () => nudgeCat(1));
   document.getElementById('catlinks').addEventListener('click', (e) => {
     const a = e.target.closest('a');
     if (!a) return;
@@ -2086,7 +2481,7 @@ async function boot() {
       await loadAddress();
       status.textContent = '';
       closeLayer('modal-auth');
-      toast(`Olá, ${data.name}. Pode reservar o pedido.`);
+      toast(data.role === 'producer' ? `Olá, ${data.name}. A loja é sua.` : `Olá, ${data.name}. Pode reservar o pedido.`);
     } catch (err) {
       status.textContent = err.message || 'Não entrou.';
     }
@@ -2144,14 +2539,29 @@ async function boot() {
       clearLab();
       return;
     }
+    if (e.target.closest('#archive-go')) {
+      const ids = [...document.querySelectorAll('[data-archive]:checked')].map((el) => el.dataset.archive);
+      if (!ids.length) {
+        toast('Escolha ao menos um pedido.');
+        return;
+      }
+      const n = ids.length;
+      askTriage('Arquivar', `Arquivar ${n} ${n === 1 ? 'pedido' : 'pedidos'}? Eles saem desta tela e ficam guardados. Nada é apagado.`).then((ok) => {
+        if (!ok) return;
+        triagePost({ op: 'archive', orderIds: ids })
+          .then(() => renderTriage())
+          .catch((err) => toast(err.message || 'Não arquivou.'));
+      });
+      return;
+    }
     const repeatBtn = e.target.closest('[data-repeat]');
     if (repeatBtn) {
-      if (state.user && state.user.admin) return;
+      if (state.user && (state.user.admin || state.user.role === 'producer')) return;
       repeatFromId(repeatBtn.dataset.repeat);
       return;
     }
     if (e.target.closest('#repeat-order') && state.repeatSource) {
-      if (state.user && state.user.admin) return;
+      if (state.user && (state.user.admin || state.user.role === 'producer')) return;
       applyRepeat(state.repeatSource);
       return;
     }
@@ -2255,10 +2665,34 @@ async function boot() {
         return;
       }
       if (e.target.matches('[data-delivered]')) {
-        if (!e.target.checked) return;
-        await triagePost({ op: 'deliver', orderIds: [e.target.dataset.delivered] });
-        toast('Entrega anotada. Saiu da fila.');
-        renderTriage();
+        if (!e.target.checked) {
+          e.target.checked = true;
+          return;
+        }
+        const row = e.target.closest('.deliver-row');
+        if (row) row.classList.add('is-on');
+        e.target.disabled = true;
+        const orderId = e.target.dataset.delivered;
+        await triagePost({ op: 'deliver', orderIds: [orderId] });
+        const stop = document.querySelector(`[data-stop="${orderId}"]`);
+        if (stop) {
+          const label = stop.closest('.stop-row');
+          const box = label && label.closest('[data-city-box]');
+          if (label) label.remove();
+          if (box && !box.querySelector('[data-stop]')) box.remove();
+        }
+        const order = (state.triageOrders || []).find((entry) => entry.id === orderId);
+        const list = document.getElementById('archive-list');
+        if (order && list && !list.querySelector(`[data-archive="${orderId}"]`)) {
+          const empty = list.querySelector('.orders-empty');
+          if (empty) empty.remove();
+          list.insertAdjacentHTML('beforeend', archiveRow(order));
+        }
+        toast('Entrega anotada.');
+        return;
+      }
+      if (e.target.matches('[data-archive-all]')) {
+        document.querySelectorAll('[data-archive]').forEach((el) => { el.checked = e.target.checked; });
         return;
       }
     } catch (err) {
@@ -2291,6 +2725,11 @@ async function boot() {
     else renderOrdersList();
   });
   document.getElementById('orders-screen').addEventListener('submit', (e) => {
+    if (e.target.id === 'store-create-form') {
+      e.preventDefault();
+      createStore(e.target);
+      return;
+    }
     if (e.target.id !== 'address-form') return;
     e.preventDefault();
     saveAddress(e.target);
@@ -2310,11 +2749,41 @@ async function boot() {
     };
     reader.readAsDataURL(file);
   });
-  document.getElementById('admin-body').addEventListener('submit', async (e) => {
+  document.getElementById('orders-screen').addEventListener('submit', async (e) => {
+    if (e.target.id === 'store-profile') {
+      e.preventDefault();
+      const data = new FormData(e.target);
+      const status = document.getElementById('admin-status');
+      try {
+        const res = await fetch('/feira/api/store', {
+          method: 'PUT',
+          headers: buyerAuthHeaders(),
+          body: JSON.stringify({
+            id: (state.store && state.store.id) || currentStoreSlug(),
+            name: data.get('name'),
+            city: data.get('city'),
+            phone: data.get('phone'),
+            whatsapp: data.get('whatsapp'),
+          }),
+        });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || 'Não salvou a loja.');
+        paintStore(body.store);
+        status.textContent = 'Dados da loja atualizados.';
+      } catch (err) {
+        status.textContent = err.message || 'Não salvou a loja.';
+      }
+      return;
+    }
     if (e.target.id !== 'admin-pix') return;
     e.preventDefault();
     const data = new FormData(e.target);
-    const pix = { name: data.get('name'), key: data.get('key'), type: data.get('type') };
+    const pix = {
+      name: data.get('name'),
+      key: data.get('key'),
+      type: data.get('type'),
+      storeId: (state.store && state.store.id) || currentStoreSlug(),
+    };
     const status = document.getElementById('admin-status');
     try {
       const res = await fetch('/feira/api/pix', {
@@ -2349,27 +2818,40 @@ async function boot() {
     closeLayer('modal-auth');
     openAdmin();
   });
-  document.getElementById('admin-body').addEventListener('input', (e) => {
-    const card = e.target.closest('[data-i]');
+  document.getElementById('orders-screen').addEventListener('input', (e) => {
+    const card = e.target.closest('.bench-row');
     const field = e.target.dataset.f;
-    if (!card || !field || field === 'active' || field === 'destaque') return;
-    patchDraft(Number(card.dataset.i), field, e.target);
+    if (!card || !field || field === 'active' || field === 'destaque' || field === 'offer') return;
+    const index = Number(card.dataset.i);
+    patchDraft(index, field, e.target);
+    paintBenchPreview(index);
   });
-  document.getElementById('admin-body').addEventListener('change', (e) => {
-    const card = e.target.closest('[data-i]');
+  document.getElementById('orders-screen').addEventListener('change', (e) => {
+    if (e.target.matches('[data-photo]')) {
+      const file = e.target.files && e.target.files[0];
+      const card = e.target.closest('.bench-row');
+      if (file && card) shrinkAndSaveThumb(file, e.target.dataset.photo, Number(card.dataset.i));
+      return;
+    }
+    const card = e.target.closest('.bench-row');
     const field = e.target.dataset.f;
     if (!card || !field) return;
-    if (field === 'active' || field === 'destaque' || field === 'section' || field === 'seal') {
-      patchDraft(Number(card.dataset.i), field, e.target);
-    }
+    const index = Number(card.dataset.i);
+    patchDraft(index, field, e.target);
+    if (field === 'destaque' || field === 'offer' || field === 'section' || field === 'sale') {
+      card.outerHTML = benchRow(adminDraft[index], index);
+    } else paintBenchPreview(index);
   });
-  document.getElementById('admin-body').addEventListener('click', (e) => {
+  document.getElementById('orders-screen').addEventListener('click', (e) => {
     if (e.target.closest('#admin-add')) {
-      adminDraft.unshift({
+      adminDraft.unshift(normalizeDraft({
         id: `item-${Date.now()}`,
         name: 'Novo item',
         section: 'organicos',
         seals: ['ORG'],
+        sale: 'unidade',
+        netQty: null,
+        netUnit: '',
         unit: 'unidade',
         price: 10,
         compareAt: null,
@@ -2378,8 +2860,29 @@ async function boot() {
         wash: '#E7F0E4',
         blurb: '',
         active: true,
-      });
+        offer: false,
+      }));
       renderAdmin();
+      window.scrollTo(0, 0);
+      return;
+    }
+    const addTag = e.target.closest('[data-add-tag]');
+    if (addTag) {
+      const row = addTag.closest('.bench-row');
+      const index = Number(row.dataset.i);
+      const input = row.querySelector('[data-f="newtag"]');
+      const tag = String(input.value || '').trim().slice(0, 40);
+      if (tag && !(adminDraft[index].seals || []).includes(tag)) adminDraft[index].seals.push(tag);
+      input.value = '';
+      row.outerHTML = benchRow(adminDraft[index], index);
+      return;
+    }
+    const untag = e.target.closest('[data-untag]');
+    if (untag) {
+      const row = untag.closest('.bench-row');
+      const index = Number(row.dataset.i);
+      adminDraft[index].seals = (adminDraft[index].seals || []).filter((s) => s !== untag.dataset.untag);
+      row.outerHTML = benchRow(adminDraft[index], index);
       return;
     }
     if (e.target.closest('#admin-save')) {
@@ -2469,8 +2972,18 @@ async function boot() {
       showAccount('lab');
       return true;
     }
+    if (step === 'lojas') {
+      if (!state.user || !state.user.admin) return false;
+      showAccount('stores');
+      return true;
+    }
+    if (step === 'produtos') {
+      if (!state.user || (!state.user.admin && state.user.role !== 'producer')) return false;
+      showAccount('bench');
+      return true;
+    }
     if (!['separar', 'entregar', 'entrega'].includes(step)) return false;
-    if (!state.user || !state.user.admin) return false;
+    if (!state.user || (!state.user.admin && state.user.role !== 'producer')) return false;
     state.triageStep = step;
     showAccount('week');
     return true;
