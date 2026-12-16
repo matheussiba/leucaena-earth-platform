@@ -335,28 +335,6 @@ const DELIVERIES = [
     place: 'Porto Seguro - BA',
     note: 'A plataforma de compras encerra o recebimento de pedidos às 12 horas de quarta-feira. Na quinta-feira pela manhã será feita a entrega.\nBairros de Porto Seguro.\nA PARTIR DAS 7:00 HORAS',
   },
-  {
-    id: '4101',
-    title: 'Entrega em até 1 dia corrido',
-    open: true,
-    status: 'Aberto',
-    min: 80,
-    fee: 8,
-    freeFrom: 180,
-    place: 'Baependi - MG',
-    note: 'Entrega em Baependi. O pedido entra na rota da semana, saindo de Aiuruoca.',
-  },
-  {
-    id: '4102',
-    title: 'Entrega em até 1 dia corrido',
-    open: true,
-    status: 'Aberto',
-    min: 80,
-    fee: 8,
-    freeFrom: 180,
-    place: 'Caxambu - MG',
-    note: 'Entrega em Caxambu, na sequência de Baependi.',
-  },
 ];
 
 const state = {
@@ -369,6 +347,10 @@ const state = {
   pix: { name: '', key: '', type: 'e-mail' },
   accountOrderId: null,
   ordersAdmin: false,
+  triageStep: 'separar',
+  triageOrders: [],
+  labPeople: [],
+  labGreens: 11,
 };
 const ORDER_STATUS = { feito: 'Pedido Feito', preparado: 'Preparado', entregue: 'Entregue' };
 const ADDRESS_TYPES = { residence: 'Entregar na minha residência', concierge: 'Entregar na portaria' };
@@ -568,6 +550,8 @@ function paintUser() {
   document.getElementById('orders-btn').hidden = !state.user;
   const weekNav = document.getElementById('week-nav');
   if (weekNav) weekNav.hidden = !admin;
+  const labNav = document.getElementById('lab-nav');
+  if (labNav) labNav.hidden = !admin;
   const adminOpen = document.getElementById('admin-open');
   if (adminOpen) adminOpen.hidden = !admin;
 }
@@ -892,8 +876,23 @@ function showAccount(tab, orderId) {
     btn.classList.toggle('is-on', btn.dataset.account === tab);
   });
   if (tab === 'address') renderAddressBook();
-  else if (tab === 'week') renderWeek();
-  else if (orderId) renderOrderDetail(orderId);
+  else if (tab === 'week') {
+    if (!state.user.admin) {
+      renderOrdersList();
+      return;
+    }
+    const step = ['separar', 'entregar', 'entrega'].includes(state.triageStep) ? state.triageStep : 'separar';
+    state.triageStep = step;
+    if (location.hash !== `#${step}`) history.replaceState(null, '', `#${step}`);
+    renderTriage();
+  } else if (tab === 'lab') {
+    if (!state.user.admin) {
+      renderOrdersList();
+      return;
+    }
+    if (location.hash !== '#testar') history.replaceState(null, '', '#testar');
+    renderLab();
+  } else if (orderId) renderOrderDetail(orderId);
   else renderOrdersList();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -926,7 +925,7 @@ async function renderOrdersList() {
           <th>Pedido</th><th>Loja</th><th>Total</th><th>A receber</th><th>Entrega</th><th>Feito em</th><th>Data entrega</th><th>Forma</th>
         </tr></thead>
         <tbody>${orders.map((order) => `<tr>
-          <td><div class="order-actions"><button type="button" class="order-badge" data-order="${esc(order.id)}">#${esc(order.number)}</button><button type="button" class="repeat-link" data-repeat="${esc(order.id)}">Repetir compra</button></div></td>
+          <td><div class="order-actions"><button type="button" class="order-badge" data-order="${esc(order.id)}">#${esc(order.number)}</button>${order.lab ? '<em class="lab-tag">Teste</em>' : ''}${data.admin ? '' : `<button type="button" class="repeat-link" data-repeat="${esc(order.id)}">Repetir compra</button>`}</div></td>
           <td><div class="store-cell"><img src="/img/leucaena-earth-logo.png" alt="" /><span>${esc(order.store)}</span></div></td>
           <td>${brl.format(order.total)}</td>
           <td><span class="pay-pill">${brl.format(order.total)} <span>(PIX)</span></span></td>
@@ -990,8 +989,8 @@ async function renderOrderDetail(id) {
         <div class="order-block">
           <button type="button" class="order-whatsapp back-orders" data-account-back>Pedidos</button>
           <h2 class="order-total">Pedido #${esc(order.number)} · ${esc(fmtWhen(order.createdAt))}</h2>
-          <button type="button" class="order-whatsapp" id="repeat-order">Repetir compra</button>
-          <p class="repeat-note">A banca atualiza o estoque toda semana. O que acabou não volta para o carrinho.</p>
+          ${data.admin ? '' : `<button type="button" class="order-whatsapp" id="repeat-order">Repetir compra</button>
+          <p class="repeat-note">A banca atualiza o estoque toda semana. O que acabou não volta para o carrinho.</p>`}
           <button type="button" class="order-whatsapp" id="order-whatsapp">Enviar cópia do pedido para o WhatsApp</button>
           <hr />
           <p class="order-kicker">Comprovante</p>
@@ -1133,6 +1132,7 @@ async function patchOrder(id, body) {
 }
 
 function applyRepeat(order) {
+  if (state.user && state.user.admin) return;
   const kept = [];
   const missing = [];
   const trimmed = [];
@@ -1166,6 +1166,7 @@ function applyRepeat(order) {
   document.getElementById('live').textContent = bits.join(' ');
 }
 async function repeatFromId(id) {
+  if (state.user && state.user.admin) return;
   try {
     const res = await fetch(`/feira/api/orders/${id}`, { headers: buyerAuthHeaders(), cache: 'no-store' });
     const data = await res.json();
@@ -1175,41 +1176,398 @@ async function repeatFromId(id) {
     toast(err.message || 'Não foi possível repetir o pedido.');
   }
 }
-async function renderWeek() {
+const TRIAGE_STEPS = [
+  ['separar', 'A separar'],
+  ['entregar', 'A entregar'],
+  ['entrega', 'Entrega'],
+];
+const CITY_RANK = { baependi: 1, caxambu: 2 };
+
+function triageOrders(step) {
+  return (state.triageOrders || []).filter((order) => order.stage === step);
+}
+function groupByCity(orders) {
+  const map = new Map();
+  orders.forEach((order) => {
+    const city = (order.address && order.address.city) || 'Sem cidade';
+    const stateName = (order.address && order.address.state) || '';
+    const key = norm(city);
+    if (!map.has(key)) map.set(key, { key, city, state: stateName, orders: [] });
+    map.get(key).orders.push(order);
+  });
+  return [...map.values()].sort((a, b) => {
+    const rankA = CITY_RANK[a.key] || 50;
+    const rankB = CITY_RANK[b.key] || 50;
+    if (rankA !== rankB) return rankA - rankB;
+    return a.city.localeCompare(b.city, 'pt');
+  });
+}
+function stageReady(order) {
+  if (!order.items.length) return false;
+  if (order.stage === 'separar') return order.items.every((item) => item.mark === 'mao');
+  if (order.stage === 'entregar') return order.items.every((item) => item.mark === 'separado' || item.mark === 'falta');
+  return false;
+}
+function basketValue(order) {
+  const missing = order.items.some((item) => item.mark === 'falta');
+  if (!missing) return Number(order.total) || 0;
+  const selected = order.items.filter((item) => item.mark === 'separado').reduce((sum, item) => sum + Number(item.line || 0), 0);
+  return Math.round((selected + Number(order.freight || 0)) * 100) / 100;
+}
+function basketMessage(order) {
+  const address = order.address || {};
+  const selected = order.items.filter((item) => item.mark === 'separado');
+  const missing = order.items.filter((item) => item.mark === 'falta');
+  const lines = [`Olá, ${address.name}. Cesta #${order.number} da Raiz da Mantiqueira.`, '', 'Selecionado:'];
+  if (selected.length) {
+    selected.forEach((item) => lines.push(`- ${item.qty} × ${item.name} (${item.unit}) — ${brl.format(item.line)}`));
+  } else {
+    lines.push('- Nenhum item separado.');
+  }
+  if (missing.length) {
+    lines.push('', 'Em falta:');
+    missing.forEach((item) => lines.push(`- ${item.qty} × ${item.name} (${item.unit})`));
+  }
+  lines.push('', `Valor: ${brl.format(basketValue(order))}`);
+  return lines.join('\n');
+}
+function routeAddress(order) {
+  const address = order.address || {};
+  const street = [address.street, address.number].filter(Boolean).join(', ');
+  return [street, address.district, address.city, address.state, 'Brasil'].filter(Boolean).join(', ');
+}
+function mapsRouteUrl(addresses) {
+  const origin = 'Aiuruoca, MG';
+  if (!addresses.length) return '';
+  if (addresses.length === 1) {
+    return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(addresses[0])}&travelmode=driving`;
+  }
+  const destination = addresses[addresses.length - 1];
+  const middle = addresses.slice(0, -1).join('|');
+  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&waypoints=${encodeURIComponent(`optimize:true|${middle}`)}&travelmode=driving`;
+}
+function triageBar(step) {
+  const counts = Object.fromEntries(TRIAGE_STEPS.map(([id]) => [id, triageOrders(id).length]));
+  return `<nav class="triage-bar" aria-label="Triagem">${TRIAGE_STEPS.map(([id, label], index) => (
+    `<a href="#${id}" class="${step === id ? 'is-on' : ''}"${step === id ? ' aria-current="step"' : ''}><span>${index + 1}</span> ${label} <em>${counts[id]}</em></a>`
+  )).join('')}</nav>`;
+}
+function renderSeparar(orders) {
+  if (!orders.length) return '<p class="orders-empty">Nenhuma encomenda para separar.</p>';
+  const compiled = new Map();
+  orders.forEach((order) => {
+    order.items.forEach((item) => {
+      const row = compiled.get(item.id) || {
+        id: item.id, name: item.name, unit: item.unit, qty: 0, people: [], inHand: true,
+      };
+      row.qty += Number(item.qty) || 0;
+      row.people.push((order.address && order.address.name) || order.number);
+      if (item.mark !== 'mao') row.inHand = false;
+      compiled.set(item.id, row);
+    });
+  });
+  const rows = [...compiled.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+  const ready = orders.every(stageReady);
+  return `<ul class="pick-list">${rows.map((row) => `<li>
+      <label class="pick-row">
+        <input type="checkbox" data-pick="${esc(row.id)}"${row.inHand ? ' checked' : ''} />
+        <span>
+          <strong>${esc(row.qty)} × ${esc(row.name)}</strong>
+          <em>${esc(row.unit)} · ${row.people.length} ${row.people.length === 1 ? 'cesta' : 'cestas'}</em>
+          <small>${esc(row.people.join(', '))}</small>
+        </span>
+      </label>
+    </li>`).join('')}</ul>
+    <button type="button" class="btn-primary" data-advance-ready ${ready ? '' : 'disabled'}>Tudo OK — seguir para A entregar</button>
+    ${ready ? '' : '<p class="repeat-note">Marque o que já foi colhido e está em mãos. A cesta só segue quando todos os itens dela estiverem marcados.</p>'}`;
+}
+function renderEntregar(orders) {
+  if (!orders.length) return '<p class="orders-empty">Nenhuma cesta aqui. Elas chegam quando tudo da etapa A separar está em mãos.</p>';
+  const readyCount = orders.filter(stageReady).length;
+  const cities = groupByCity(orders).map((city) => `
+    <section class="city-block">
+      <h3>${esc(city.city)}${city.state ? ` · ${esc(city.state)}` : ''} <span>${city.orders.length} ${city.orders.length === 1 ? 'cesta' : 'cestas'}</span></h3>
+      ${city.orders.map((order) => {
+        const address = order.address || {};
+        const ready = stageReady(order);
+        return `<article class="basket">
+          <header>
+            <h4>${esc(address.name || 'Cliente')}</h4>
+            <p>#${esc(order.number)}${address.phone ? ` · ${esc(address.phone)}` : ''}</p>
+          </header>
+          <ul class="pack-list">${order.items.map((item) => `<li>
+            <span><strong>${esc(item.qty)} × ${esc(item.name)}</strong> <em>${esc(item.unit)}</em> <b>${brl.format(item.line)}</b></span>
+            <label><input type="checkbox" data-pack="${esc(order.id)}" data-item="${esc(item.id)}"${item.mark === 'separado' ? ' checked' : ''} /> Separado</label>
+            <label><input type="checkbox" data-miss="${esc(order.id)}" data-item="${esc(item.id)}"${item.mark === 'falta' ? ' checked' : ''} /> Faltou</label>
+          </li>`).join('')}</ul>
+          <p class="basket-value">Valor: ${brl.format(basketValue(order))}</p>
+          <div class="basket-actions">
+            <button type="button" class="btn-ghost" data-copy="${esc(order.id)}">Copiar mensagem</button>
+            <button type="button" class="btn-primary" data-advance="${esc(order.id)}"${ready ? '' : 'disabled'}>Cesta OK</button>
+          </div>
+        </article>`;
+      }).join('')}
+    </section>`).join('');
+  const allReady = readyCount === orders.length;
+  return `${cities}
+    <button type="button" class="btn-primary" data-advance-ready ${readyCount ? '' : 'disabled'}>Tudo OK — seguir para Entrega${readyCount && !allReady ? ` (${readyCount})` : ''}</button>`;
+}
+function renderEntrega(orders) {
+  if (!orders.length) return '<p class="orders-empty">Nenhuma cesta pronta para sair. Elas chegam aqui depois do OK em A entregar.</p>';
+  const cities = groupByCity(orders).map((city) => `
+    <fieldset class="city-block" data-city-box>
+      <legend><label><input type="checkbox" data-city checked /> ${esc(city.city)}${city.state ? ` · ${esc(city.state)}` : ''}</label></legend>
+      ${city.orders.map((order) => {
+        const address = order.address || {};
+        const missing = order.items.filter((item) => item.mark === 'falta');
+        return `<label class="stop-row">
+          <input type="checkbox" data-stop="${esc(order.id)}" checked />
+          <span>
+            <strong>${esc(address.name || 'Cliente')}</strong>
+            <em>#${esc(order.number)} · ${esc(routeAddress(order))}</em>
+            ${missing.length ? `<small>Em falta: ${esc(missing.map((item) => item.name).join(', '))}</small>` : ''}
+          </span>
+        </label>`;
+      }).join('')}
+    </fieldset>`).join('');
+  const delivered = orders.map((order) => {
+    const address = order.address || {};
+    return `<label class="stop-row deliver-row">
+      <input type="checkbox" data-delivered="${esc(order.id)}" />
+      <span><strong>${esc(address.name || 'Cliente')}</strong> <em>#${esc(order.number)} · ${esc(address.city || '')}</em></span>
+    </label>`;
+  }).join('');
+  return `<p>Escolha as cidades ou só alguns clientes. A rota sai de Aiuruoca e o Google reordena as paradas para encurtar o caminho.</p>
+    ${cities}
+    <button type="button" class="btn-primary" id="build-route">Gerar rota</button>
+    <div id="route-result"></div>
+    <p class="order-kicker">Quem já recebeu</p>
+    <div class="deliver-list">${delivered}</div>`;
+}
+function paintRouteResult(ids) {
+  const box = document.getElementById('route-result');
+  if (!box) return;
+  const chosen = ids.map((id) => (state.triageOrders || []).find((order) => order.id === id)).filter(Boolean);
+  chosen.sort((a, b) => {
+    const rankA = CITY_RANK[norm((a.address && a.address.city) || '')] || 50;
+    const rankB = CITY_RANK[norm((b.address && b.address.city) || '')] || 50;
+    if (rankA !== rankB) return rankA - rankB;
+    return ((a.address && a.address.city) || '').localeCompare((b.address && b.address.city) || '', 'pt');
+  });
+  if (!chosen.length) {
+    box.innerHTML = '<p class="repeat-note">Escolha ao menos um cliente.</p>';
+    return;
+  }
+  const addresses = chosen.map(routeAddress);
+  const url = mapsRouteUrl(addresses);
+  const stops = [`<li><span>1</span>Aiuruoca, MG</li>`].concat(chosen.map((order, index) => (
+    `<li><span>${index + 2}</span><strong>${esc((order.address && order.address.name) || 'Cliente')}</strong> ${esc(routeAddress(order))}</li>`
+  ))).join('');
+  box.innerHTML = `<ol class="week-stops">${stops}</ol>
+    <a class="btn-primary week-map" href="${esc(url)}" target="_blank" rel="noopener">Abrir rota no Google Maps</a>`;
+}
+async function triagePost(body) {
+  const res = await fetch('/feira/api/triage', {
+    method: 'POST',
+    headers: buyerAuthHeaders(),
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Não foi possível atualizar a triagem.');
+  if (Array.isArray(data.orders)) state.triageOrders = data.orders;
+  return data;
+}
+async function renderTriage() {
   const main = document.getElementById('orders-main');
-  main.innerHTML = '<div class="orders-card"><div class="orders-empty">Montando o compilado…</div></div>';
+  const step = state.triageStep || 'separar';
+  main.innerHTML = '<div class="orders-card"><div class="orders-empty">Abrindo a triagem…</div></div>';
   try {
-    const res = await fetch('/feira/api/week', { headers: buyerAuthHeaders(), cache: 'no-store' });
+    const res = await fetch('/feira/api/triage', { headers: buyerAuthHeaders(), cache: 'no-store' });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Não foi possível montar a semana.');
-    const pick = (data.pick || []).map((item) => `<li><span>${esc(item.qty)} × ${esc(item.name)}</span><strong>${esc(item.unit)}</strong></li>`).join('');
-    const cities = (data.cities || []).map((city) => `
-      <section class="week-city${city.demo ? ' is-demo' : ''}">
-        <header>
-          <h3>${esc(city.city)}${city.state ? ` · ${esc(city.state)}` : ''}</h3>
-          <p>${city.demo ? 'Exemplo da rota' : `${city.orders} ${city.orders === 1 ? 'pedido' : 'pedidos'}`}</p>
-        </header>
-        <ul class="order-lines">${(city.items || []).map((item) => `<li><span>${esc(item.qty)} × ${esc(item.name)}</span><strong>${esc(item.unit)}</strong></li>`).join('')}</ul>
-      </section>`).join('');
-    const stops = (data.stops || []).map((stop, i) => `<li><span>${i + 1}</span>${esc(stop)}</li>`).join('');
-    main.innerHTML = `<div class="orders-card"><div class="order-block week-board">
-      <p class="order-kicker">Beta</p>
-      <h2 class="order-total">A separar</h2>
-      <p>Soma do que ainda não foi entregue. Baependi e Caxambu entram como exemplo enquanto não houver pedido real nessas cidades.</p>
-      <p class="order-kicker">Na banca</p>
-      ${pick ? `<ul class="order-lines">${pick}</ul>` : '<p>Nenhum pedido real em aberto. Os números abaixo são o exemplo da rota.</p>'}
-      <p class="order-kicker">Por cidade</p>
-      <div class="week-cities">${cities}</div>
-      <p class="order-kicker">Rota</p>
-      <p>Sai de Aiuruoca, passa primeiro em Baependi e segue para Caxambu. Outra cidade com pedido fica no compilado, fora deste mapa de teste.</p>
-      <ol class="week-stops">${stops}</ol>
-      ${data.maps ? `<a class="btn-primary week-map" href="${esc(data.maps)}" target="_blank" rel="noopener">Abrir rota no Google Maps</a>` : ''}
+    if (!res.ok) throw new Error(data.error || 'Não foi possível abrir a triagem.');
+    state.triageOrders = data.orders || [];
+    const orders = triageOrders(step);
+    const intro = {
+      separar: 'Tudo o que as encomendas pedem, somado. Marque o que já foi colhido e está em mãos.',
+      entregar: 'Cestas de cada cliente, por cidade. Marque o que já foi separado e o que faltou.',
+      entrega: 'Monte a rota com os endereços e marque quem já recebeu. Quem recebe sai desta fila.',
+    }[step];
+    let body = '';
+    if (step === 'separar') body = renderSeparar(orders);
+    else if (step === 'entregar') body = renderEntregar(orders);
+    else body = renderEntrega(orders);
+    main.innerHTML = `<div class="orders-card"><div class="order-block triage">
+      ${triageBar(step)}
+      <h2 class="order-total">${esc(TRIAGE_STEPS.find(([id]) => id === step)[1])}</h2>
+      <p>${intro}</p>
+      ${body}
     </div></div>`;
   } catch (err) {
     main.innerHTML = `<div class="orders-card"><p class="orders-empty">${esc(err.message || 'Sem conexão com a banca.')}</p></div>`;
   }
 }
 
+const LAB_FIELDS = [
+  ['name', 'Nome'],
+  ['phone', 'Telefone'],
+  ['street', 'Rua'],
+  ['number', 'Número'],
+  ['district', 'Bairro'],
+  ['city', 'Cidade'],
+  ['state', 'UF'],
+];
+let labSaveTimer = 0;
+function hortasEmEstoque() {
+  return PRODUCTS.filter((p) => p.section === 'hortalicas' && p.active !== false && Number(p.stock) > 0);
+}
+function pickGreens(count) {
+  const copy = hortasEmEstoque();
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const swap = copy[i];
+    copy[i] = copy[j];
+    copy[j] = swap;
+  }
+  return copy.slice(0, count).map((p) => ({ id: p.id, name: p.name, unit: p.unit, price: p.price, qty: 1 }));
+}
+function readLabPeople() {
+  return (state.labPeople || []).map((person) => {
+    const card = document.querySelector(`[data-lab="${person.id}"]`);
+    const address = { ...(person.address || {}) };
+    if (card) card.querySelectorAll('[data-lab-field]').forEach((el) => { address[el.dataset.labField] = el.value.trim(); });
+    const countEl = card && card.querySelector('[data-lab-count]');
+    const count = countEl ? Number(countEl.textContent) : person.count;
+    return { ...person, count: count || person.count || 4, address };
+  });
+}
+function scheduleLabSave() {
+  window.clearTimeout(labSaveTimer);
+  labSaveTimer = window.setTimeout(() => {
+    const people = readLabPeople();
+    state.labPeople = people;
+    fetch('/feira/api/lab', {
+      method: 'PUT',
+      headers: buyerAuthHeaders(),
+      body: JSON.stringify({ people: people.map((p) => ({ id: p.id, count: p.count, address: p.address })) }),
+    }).catch(() => {});
+  }, 400);
+}
+function nudgeLab(id, delta) {
+  const card = document.querySelector(`[data-lab="${id}"]`);
+  const el = card && card.querySelector('[data-lab-count]');
+  if (!el) return;
+  const max = Math.max(1, state.labGreens || hortasEmEstoque().length || 1);
+  const next = Math.max(1, Math.min(max, Number(el.textContent) + delta));
+  el.textContent = String(next);
+  const person = (state.labPeople || []).find((entry) => entry.id === id);
+  if (person) person.count = next;
+  scheduleLabSave();
+}
+function paintLab() {
+  const main = document.getElementById('orders-main');
+  const people = state.labPeople || [];
+  const cards = people.map((person) => {
+    const address = person.address || {};
+    const fields = LAB_FIELDS.map(([key, label]) => `
+      <label class="${key === 'street' || key === 'name' ? 'span-2' : ''}">${label}
+        <input data-lab-field="${key}" value="${esc(address[key] || '')}" ${key === 'state' ? 'maxlength="2"' : ''} />
+      </label>`).join('');
+    const orders = (person.orders || []).map((order) => `
+      <div class="lab-order">
+        <p>#${esc(order.number)}</p>
+        <ul>${(order.items || []).map((item) => `<li>${esc(item.qty)} × ${esc(item.name)} <em>${esc(item.unit)}</em></li>`).join('')}</ul>
+      </div>`).join('');
+    return `<article class="basket" data-lab="${esc(person.id)}">
+      <header>
+        <h4>${esc(person.name)}</h4>
+        <p>${esc(person.id)}</p>
+      </header>
+      <div class="lab-step">
+        <button type="button" data-lab-dec="${esc(person.id)}" aria-label="Menos produtos">−</button>
+        <strong data-lab-count="${esc(person.id)}">${esc(person.count || 4)}</strong>
+        <button type="button" data-lab-inc="${esc(person.id)}" aria-label="Mais produtos">+</button>
+        <em>hortaliças</em>
+      </div>
+      <div class="checkout-grid lab-address">${fields}</div>
+      ${orders || '<p class="repeat-note">Ainda sem encomenda.</p>'}
+    </article>`;
+  }).join('');
+  main.innerHTML = `<div class="orders-card"><div class="order-block">
+    <h2 class="order-total">Testar</h2>
+    <p>Contas só para exercitar <a href="#separar">A separar</a>, <a href="#entregar">A entregar</a> e <a href="#entrega">Entrega</a>. Cada clique cria uma encomenda nova, com hortaliças sorteadas. O bairro começa em Centro e o endereço pode ser trocado.</p>
+    <div class="lab-actions">
+      <button type="button" class="btn-primary" id="lab-generate">Gerar produtos aleatórios</button>
+      <button type="button" class="btn-ghost" id="lab-clear">Limpar encomendas de teste</button>
+    </div>
+    <div class="lab-grid">${cards}</div>
+  </div></div>`;
+}
+async function renderLab() {
+  const main = document.getElementById('orders-main');
+  main.innerHTML = '<div class="orders-card"><div class="orders-empty">Abrindo as contas de teste…</div></div>';
+  try {
+    const res = await fetch('/feira/api/lab', { headers: buyerAuthHeaders(), cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não foi possível abrir o teste.');
+    state.labPeople = data.people || [];
+    state.labGreens = data.greens || hortasEmEstoque().length;
+    paintLab();
+  } catch (err) {
+    main.innerHTML = `<div class="orders-card"><p class="orders-empty">${esc(err.message || 'Sem conexão com a banca.')}</p></div>`;
+  }
+}
+async function generateLab() {
+  const people = readLabPeople();
+  const available = hortasEmEstoque().length;
+  const over = people.find((person) => person.count > available);
+  if (over) {
+    toast(`Há ${available} hortaliças com estoque.`);
+    return;
+  }
+  const missing = people.find((person) => !person.address.name || !person.address.phone || !person.address.street || !person.address.number || !person.address.district || !person.address.city);
+  if (missing) {
+    toast(`Complete o endereço de ${missing.name}.`);
+    return;
+  }
+  const button = document.getElementById('lab-generate');
+  if (button) button.disabled = true;
+  try {
+    const res = await fetch('/feira/api/lab/generate', {
+      method: 'POST',
+      headers: buyerAuthHeaders(),
+      body: JSON.stringify({
+        people: people.map((person) => ({
+          id: person.id,
+          count: person.count,
+          address: person.address,
+          items: pickGreens(person.count),
+        })),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não gerou as encomendas.');
+    state.labPeople = data.people || people;
+    state.labGreens = data.greens || available;
+    paintLab();
+    toast('Encomendas criadas. Elas entraram em A separar.');
+  } catch (err) {
+    toast(err.message || 'Não gerou as encomendas.');
+    if (button) button.disabled = false;
+  }
+}
+async function clearLab() {
+  if (!window.confirm('Apagar as encomendas de teste?')) return;
+  try {
+    const res = await fetch('/feira/api/lab/orders', { method: 'DELETE', headers: buyerAuthHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Não apagou as encomendas.');
+    state.labPeople = data.people || state.labPeople;
+    paintLab();
+    toast('Encomendas de teste apagadas.');
+  } catch (err) {
+    toast(err.message || 'Não apagou as encomendas.');
+  }
+}
 function loadCart() {
   try {
     const raw = JSON.parse(localStorage.getItem(CART_KEY) || '[]');
@@ -1594,13 +1952,68 @@ async function boot() {
       renderOrdersList();
       return;
     }
+    const labDec = e.target.closest('[data-lab-dec]');
+    if (labDec) {
+      nudgeLab(labDec.dataset.labDec, -1);
+      return;
+    }
+    const labInc = e.target.closest('[data-lab-inc]');
+    if (labInc) {
+      nudgeLab(labInc.dataset.labInc, 1);
+      return;
+    }
+    if (e.target.closest('#lab-generate')) {
+      generateLab();
+      return;
+    }
+    if (e.target.closest('#lab-clear')) {
+      clearLab();
+      return;
+    }
     const repeatBtn = e.target.closest('[data-repeat]');
     if (repeatBtn) {
+      if (state.user && state.user.admin) return;
       repeatFromId(repeatBtn.dataset.repeat);
       return;
     }
     if (e.target.closest('#repeat-order') && state.repeatSource) {
+      if (state.user && state.user.admin) return;
       applyRepeat(state.repeatSource);
+      return;
+    }
+    const copyBtn = e.target.closest('[data-copy]');
+    if (copyBtn) {
+      const order = (state.triageOrders || []).find((entry) => entry.id === copyBtn.dataset.copy);
+      if (!order) return;
+      const text = basketMessage(order);
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast('Mensagem copiada'));
+      else toast('Não foi possível copiar.');
+      return;
+    }
+    const advanceOne = e.target.closest('[data-advance]');
+    if (advanceOne && !advanceOne.disabled) {
+      triagePost({ op: 'advance', orderIds: [advanceOne.dataset.advance] })
+        .then(() => { toast('Cesta foi para Entrega.'); return renderTriage(); })
+        .catch((err) => toast(err.message || 'Não avançou a cesta.'));
+      return;
+    }
+    const advanceAll = e.target.closest('[data-advance-ready]');
+    if (advanceAll && !advanceAll.disabled) {
+      const ids = triageOrders(state.triageStep).filter(stageReady).map((order) => order.id);
+      const next = state.triageStep === 'separar' ? 'entregar' : 'entrega';
+      triagePost({ op: 'advance', orderIds: ids })
+        .then(() => {
+          state.triageStep = next;
+          if (location.hash !== `#${next}`) history.replaceState(null, '', `#${next}`);
+          toast('Triagem atualizada.');
+          return renderTriage();
+        })
+        .catch((err) => toast(err.message || 'Não avançou a triagem.'));
+      return;
+    }
+    if (e.target.closest('#build-route')) {
+      const ids = [...document.querySelectorAll('[data-stop]:checked')].map((el) => el.dataset.stop);
+      paintRouteResult(ids);
       return;
     }
     const orderBtn = e.target.closest('[data-order]');
@@ -1629,7 +2042,56 @@ async function boot() {
       patchOrder(state.accountOrderId, { receipt: null }).then((ok) => { if (ok) renderOrderDetail(state.accountOrderId); });
     }
   });
+  document.getElementById('orders-screen').addEventListener('input', (e) => {
+    if (e.target.matches('[data-lab-field]')) scheduleLabSave();
+  });
   document.getElementById('orders-screen').addEventListener('change', async (e) => {
+    if (e.target.matches('[data-lab-field]')) {
+      scheduleLabSave();
+      return;
+    }
+    try {
+      if (e.target.matches('[data-pick]')) {
+        await triagePost({ op: 'pick', productId: e.target.dataset.pick, on: e.target.checked });
+        renderTriage();
+        return;
+      }
+      if (e.target.matches('[data-pack]') || e.target.matches('[data-miss]')) {
+        const orderId = e.target.dataset.pack || e.target.dataset.miss;
+        const mark = !e.target.checked ? '' : (e.target.matches('[data-miss]') ? 'falta' : 'separado');
+        await triagePost({ op: 'line', orderId, itemId: e.target.dataset.item, mark });
+        renderTriage();
+        return;
+      }
+      if (e.target.matches('[data-delivered]')) {
+        if (!e.target.checked) return;
+        await triagePost({ op: 'deliver', orderIds: [e.target.dataset.delivered] });
+        toast('Entrega anotada. Saiu da fila.');
+        renderTriage();
+        return;
+      }
+    } catch (err) {
+      toast(err.message || 'Não atualizou.');
+      renderTriage();
+      return;
+    }
+    if (e.target.matches('[data-city]')) {
+      const box = e.target.closest('[data-city-box]');
+      box.querySelectorAll('[data-stop]').forEach((el) => { el.checked = e.target.checked; });
+      const result = document.getElementById('route-result');
+      if (result) result.innerHTML = '';
+      return;
+    }
+    if (e.target.matches('[data-stop]')) {
+      const box = e.target.closest('[data-city-box]');
+      const stops = [...box.querySelectorAll('[data-stop]')];
+      const city = box.querySelector('[data-city]');
+      city.checked = stops.every((el) => el.checked);
+      city.indeterminate = stops.some((el) => el.checked) && !city.checked;
+      const result = document.getElementById('route-result');
+      if (result) result.innerHTML = '';
+      return;
+    }
     const select = e.target.closest('[data-status]');
     if (!select) return;
     const ok = await patchOrder(select.dataset.status, { status: select.value });
@@ -1809,7 +2271,21 @@ async function boot() {
     }
   });
 
-  if (location.hash && document.querySelector(location.hash)) {
+  const openTriageHash = () => {
+    const step = location.hash.slice(1);
+    if (step === 'testar') {
+      if (!state.user || !state.user.admin) return false;
+      showAccount('lab');
+      return true;
+    }
+    if (!['separar', 'entregar', 'entrega'].includes(step)) return false;
+    if (!state.user || !state.user.admin) return false;
+    state.triageStep = step;
+    showAccount('week');
+    return true;
+  };
+  window.addEventListener('hashchange', openTriageHash);
+  if (!openTriageHash() && location.hash && document.querySelector(location.hash)) {
     document.querySelector(location.hash).scrollIntoView();
   }
 }

@@ -1102,8 +1102,6 @@ const FEIRA_ROUTES = {
   '3407': { open: true, min: 100, fee: 6, freeFrom: 160, title: 'Entrega em até 1 dia corrido', place: 'Porto Seguro - BA' },
   '2458': { open: false, min: 50, fee: 6, freeFrom: 0, title: 'Entrega qui 24', place: 'Porto Seguro - BA' },
   '3546': { open: false, min: 70, fee: 10, freeFrom: 0, title: 'Entrega qui 24', place: 'Porto Seguro - BA' },
-  '4101': { open: true, min: 80, fee: 8, freeFrom: 180, title: 'Entrega em até 1 dia corrido', place: 'Baependi - MG' },
-  '4102': { open: true, min: 80, fee: 8, freeFrom: 180, title: 'Entrega em até 1 dia corrido', place: 'Caxambu - MG' },
 };
 
 function feiraClip(value, max) {
@@ -1260,7 +1258,10 @@ app.put('/feira/api/address', (req, res) => {
 app.get('/feira/api/orders', (req, res) => {
   const buyer = feiraBuyerFromReq(req);
   if (!buyer) return res.status(401).json({ error: 'Entre para ver os pedidos.' });
-  const list = feiraOrders().filter((o) => buyer.admin || o.buyerId === buyer.buyerId);
+  const list = feiraOrders().filter((o) => {
+    if (o.lab && !buyer.admin) return false;
+    return buyer.admin || o.buyerId === buyer.buyerId;
+  });
   res.json({ orders: list.map(feiraOrderSummary), admin: !!buyer.admin });
 });
 
@@ -1268,7 +1269,7 @@ app.get('/feira/api/orders/:id', (req, res) => {
   const buyer = feiraBuyerFromReq(req);
   if (!buyer) return res.status(401).json({ error: 'Entre para ver o pedido.' });
   const order = feiraOrders().find((o) => o.id === req.params.id);
-  if (!order || (!buyer.admin && order.buyerId !== buyer.buyerId)) {
+  if (!order || (!buyer.admin && (order.buyerId !== buyer.buyerId || order.lab))) {
     return res.status(404).json({ error: 'Pedido não encontrado.' });
   }
   res.json({ order, admin: !!buyer.admin });
@@ -1304,6 +1305,8 @@ app.post('/feira/api/orders', (req, res) => {
     total: feiraMoney(products + freight),
     address,
     delivery: { id: String(body.deliveryId), title: route.title, place: route.place, method: 'Entrega' },
+    stage: 'separar',
+    marks: {},
     receipt: null,
   };
   orders.unshift(order);
@@ -1321,7 +1324,7 @@ app.patch('/feira/api/orders/:id', (req, res) => {
   if (!buyer) return res.status(401).json({ error: 'Entre para atualizar o pedido.' });
   const orders = feiraOrders();
   const order = orders.find((o) => o.id === req.params.id);
-  if (!order || (!buyer.admin && order.buyerId !== buyer.buyerId)) {
+  if (!order || (!buyer.admin && (order.buyerId !== buyer.buyerId || order.lab))) {
     return res.status(404).json({ error: 'Pedido não encontrado.' });
   }
   const body = req.body || {};
@@ -1329,6 +1332,12 @@ app.patch('/feira/api/orders/:id', (req, res) => {
     if (!buyer.admin) return res.status(403).json({ error: 'Só a banca altera o status.' });
     if (!['feito', 'preparado', 'entregue'].includes(body.status)) return res.status(400).json({ error: 'Status inválido.' });
     order.status = body.status;
+    if (body.status === 'entregue') order.stage = 'entregue';
+    else if (body.status === 'feito') {
+      order.stage = 'separar';
+      order.marks = {};
+    }
+    else if (body.status === 'preparado' && order.stage !== 'entrega') order.stage = 'entregar';
   }
   if (body.receipt !== undefined) {
     if (body.receipt === null || body.receipt === '') {
@@ -1347,114 +1356,264 @@ app.patch('/feira/api/orders/:id', (req, res) => {
   res.json({ ok: true, order });
 });
 
-function feiraNormCity(value) {
-  return feiraClip(value, 80).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function feiraStageOf(order) {
+  if (['separar', 'entregar', 'entrega', 'entregue'].includes(order.stage)) return order.stage;
+  if (order.status === 'entregue') return 'entregue';
+  if (order.status === 'preparado') return 'entregar';
+  return 'separar';
 }
-const FEIRA_DEMO_CITIES = [
-  {
-    city: 'Baependi',
-    state: 'MG',
-    query: 'Baependi, MG',
-    demo: true,
-    orders: 2,
-    items: [
-      { name: 'Espinafre', unit: 'Maço', qty: 6 },
-      { name: 'Mel de flor de cipó', unit: '300g', qty: 2 },
-      { name: 'Ovos caipiras', unit: '1 dúzia', qty: 3 },
-    ],
-  },
-  {
-    city: 'Caxambu',
-    state: 'MG',
-    query: 'Caxambu, MG',
-    demo: true,
-    orders: 1,
-    items: [
-      { name: 'Tomate cereja', unit: '500g', qty: 4 },
-      { name: 'Pão de milho', unit: 'unidade', qty: 2 },
-      { name: 'Queijo minas meia-cura', unit: '400g', qty: 1 },
-    ],
-  },
-];
-const FEIRA_ROUTE_RANK = { baependi: 1, caxambu: 2 };
+function feiraMarks(order) {
+  if (!order.marks || typeof order.marks !== 'object' || Array.isArray(order.marks)) order.marks = {};
+  return order.marks;
+}
+function feiraTriageView(order) {
+  const marks = order.marks || {};
+  const address = order.address || {};
+  return {
+    id: order.id,
+    number: order.number,
+    status: order.status,
+    stage: feiraStageOf(order),
+    total: order.total,
+    products: order.products,
+    freight: order.freight,
+    address: {
+      name: address.name || '',
+      phone: address.phone || '',
+      city: address.city || '',
+      state: address.state || '',
+      street: address.street || '',
+      number: address.number || '',
+      district: address.district || '',
+      complement: address.complement || '',
+    },
+    items: (order.items || []).map((item) => ({
+      id: item.id,
+      name: item.name,
+      unit: item.unit,
+      qty: item.qty,
+      line: item.line,
+      mark: marks[item.id] || '',
+    })),
+  };
+}
+function feiraOrderReady(order, stage) {
+  const items = order.items || [];
+  if (!items.length) return false;
+  const marks = order.marks || {};
+  if (stage === 'separar') return items.every((item) => marks[item.id] === 'mao');
+  if (stage === 'entregar') return items.every((item) => marks[item.id] === 'separado' || marks[item.id] === 'falta');
+  return false;
+}
 
-app.get('/feira/api/week', (req, res) => {
+app.get('/feira/api/triage', (req, res) => {
   const buyer = feiraBuyerFromReq(req);
-  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca vê o compilado da semana.' });
-  const pending = feiraOrders().filter((order) => order.status !== 'entregue');
-  const byCity = new Map();
-  const total = new Map();
-  for (const order of pending) {
-    const city = feiraClip((order.address && order.address.city) || 'Sem cidade', 80) || 'Sem cidade';
-    const stateName = feiraClip((order.address && order.address.state) || '', 40);
-    const key = feiraNormCity(city);
-    let bucket = byCity.get(key);
-    if (!bucket) {
-      bucket = {
-        city,
-        state: stateName,
-        demo: false,
-        orders: 0,
-        items: new Map(),
-        query: [city, stateName].filter(Boolean).join(', '),
-      };
-      byCity.set(key, bucket);
+  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca vê a triagem.' });
+  const orders = feiraOrders()
+    .filter((order) => feiraStageOf(order) !== 'entregue')
+    .map(feiraTriageView);
+  res.json({ orders });
+});
+
+app.post('/feira/api/triage', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca mexe na triagem.' });
+  const body = req.body || {};
+  const op = feiraClip(body.op, 20);
+  const orders = feiraOrders();
+  if (op === 'pick') {
+    const productId = feiraClip(body.productId, 80);
+    if (!productId) return res.status(400).json({ error: 'Falta o produto.' });
+    const on = Boolean(body.on);
+    for (const order of orders) {
+      if (feiraStageOf(order) !== 'separar') continue;
+      if (!(order.items || []).some((item) => item.id === productId)) continue;
+      const marks = feiraMarks(order);
+      if (on) marks[productId] = 'mao';
+      else delete marks[productId];
     }
-    bucket.orders += 1;
-    for (const item of order.items || []) {
-      const itemKey = `${item.name}|${item.unit}`;
-      const row = bucket.items.get(itemKey) || { name: item.name, unit: item.unit, qty: 0 };
-      row.qty += Number(item.qty) || 0;
-      bucket.items.set(itemKey, row);
-      const all = total.get(itemKey) || { name: item.name, unit: item.unit, qty: 0 };
-      all.qty += Number(item.qty) || 0;
-      total.set(itemKey, all);
+  } else if (op === 'line') {
+    const order = orders.find((entry) => entry.id === body.orderId);
+    if (!order || feiraStageOf(order) !== 'entregar') return res.status(404).json({ error: 'Cesta não está em A entregar.' });
+    const itemId = feiraClip(body.itemId, 80);
+    if (!(order.items || []).some((item) => item.id === itemId)) return res.status(400).json({ error: 'Item inválido.' });
+    const mark = body.mark === 'separado' || body.mark === 'falta' ? body.mark : '';
+    const marks = feiraMarks(order);
+    if (mark) marks[itemId] = mark;
+    else delete marks[itemId];
+  } else if (op === 'advance') {
+    const ids = new Set(Array.isArray(body.orderIds) ? body.orderIds.map((id) => String(id)) : []);
+    if (!ids.size) return res.status(400).json({ error: 'Nenhuma cesta pronta.' });
+    for (const order of orders) {
+      if (!ids.has(order.id)) continue;
+      const stage = feiraStageOf(order);
+      if (!feiraOrderReady(order, stage)) continue;
+      if (stage === 'separar') {
+        order.stage = 'entregar';
+        order.status = 'preparado';
+      } else if (stage === 'entregar') {
+        order.stage = 'entrega';
+        order.status = 'preparado';
+      }
     }
+  } else if (op === 'deliver') {
+    const ids = new Set(Array.isArray(body.orderIds) ? body.orderIds.map((id) => String(id)) : []);
+    if (!ids.size) return res.status(400).json({ error: 'Escolha quem foi entregue.' });
+    for (const order of orders) {
+      if (!ids.has(order.id) || feiraStageOf(order) !== 'entrega') continue;
+      order.stage = 'entregue';
+      order.status = 'entregue';
+    }
+  } else {
+    return res.status(400).json({ error: 'Ação inválida.' });
   }
-  const cities = [...byCity.values()].map((bucket) => ({
-    city: bucket.city,
-    state: bucket.state,
-    demo: false,
-    orders: bucket.orders,
-    query: bucket.query,
-    items: [...bucket.items.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt')),
-  }));
-  for (const demo of FEIRA_DEMO_CITIES) {
-    if (byCity.has(feiraNormCity(demo.city))) continue;
-    cities.push({
-      city: demo.city,
-      state: demo.state,
-      demo: true,
-      orders: demo.orders,
-      query: demo.query,
-      items: demo.items.map((item) => ({ ...item })),
-    });
+  feiraWriteKey('orders', orders);
+  persist();
+  res.json({ ok: true, orders: orders.filter((order) => feiraStageOf(order) !== 'entregue').map(feiraTriageView) });
+});
+
+const FEIRA_LAB_IDS = ['teste', 'teste1', 'teste2', 'teste3', 'teste4', 'teste5'];
+const FEIRA_GREEN_IDS = new Set([
+  'lingua-vaca', 'espinafre', 'couve-manteiga', 'tomate-cereja', 'alface-crespa',
+  'cheiro-verde', 'limao-siciliano', 'manjericao', 'cenoura', 'feijao-carioca', 'muda-alecrim',
+]);
+function feiraLabDefaults() {
+  const blank = { email: '', cep: '', complement: '', recipient: '', deliveryType: 'residence' };
+  return [
+    { id: 'teste', name: 'Teste', count: 4, address: { ...blank, name: 'Teste', phone: '(73) 99999-0000', street: 'Rua do Teste', number: '10', district: 'Centro', city: 'Porto Seguro', state: 'BA' } },
+    { id: 'teste1', name: 'Teste 1', count: 4, address: { ...blank, name: 'Teste 1', phone: '(35) 99001-0001', street: 'R. Costa Guedes', number: '73', district: 'Centro', city: 'Caxambu', state: 'MG' } },
+    { id: 'teste2', name: 'Teste 2', count: 4, address: { ...blank, name: 'Teste 2', phone: '(35) 99001-0002', street: 'R. Manoel Camilo Domingos', number: '10', district: 'Centro', city: 'Caxambu', state: 'MG' } },
+    { id: 'teste3', name: 'Teste 3', count: 4, address: { ...blank, name: 'Teste 3', phone: '(35) 99001-0003', street: 'R. Bahia', number: '2', district: 'Centro', city: 'Caxambu', state: 'MG' } },
+    { id: 'teste4', name: 'Teste 4', count: 4, address: { ...blank, name: 'Teste 4', phone: '(35) 99001-0004', street: 'Av. Irmã Edigna Schindler', number: '139', district: 'Centro', city: 'Baependi', state: 'MG' } },
+    { id: 'teste5', name: 'Teste 5', count: 4, address: { ...blank, name: 'Teste 5', phone: '(35) 99001-0005', street: 'R. José Pelúcio', number: '56', district: 'Centro', city: 'Baependi', state: 'MG' } },
+  ];
+}
+function feiraGreenIds() {
+  const catalog = feiraReadKey('catalog', null);
+  if (Array.isArray(catalog) && catalog.length) {
+    return new Set(catalog.filter((p) => p && p.section === 'hortalicas' && p.active !== false && Number(p.stock) > 0).map((p) => p.id));
   }
-  cities.sort((a, b) => {
-    const rankA = FEIRA_ROUTE_RANK[feiraNormCity(a.city)] || 50;
-    const rankB = FEIRA_ROUTE_RANK[feiraNormCity(b.city)] || 50;
-    if (rankA !== rankB) return rankA - rankB;
-    return a.city.localeCompare(b.city, 'pt');
+  return FEIRA_GREEN_IDS;
+}
+function feiraLabPeople(raw) {
+  const saved = Array.isArray(raw) ? raw : feiraReadKey('lab', []);
+  const byId = new Map((Array.isArray(saved) ? saved : []).filter((p) => p && FEIRA_LAB_IDS.includes(p.id)).map((p) => [p.id, p]));
+  return feiraLabDefaults().map((base) => {
+    const over = byId.get(base.id);
+    if (!over) return base;
+    const count = Math.max(1, Math.min(12, Math.round(Number(over.count) || base.count)));
+    const address = feiraAddress({ ...base.address, ...(over.address || {}), name: (over.address && over.address.name) || base.address.name });
+    return { id: base.id, name: base.name, count, address: address || base.address };
   });
-  const near = cities.filter((city) => FEIRA_ROUTE_RANK[feiraNormCity(city.city)]);
-  const routeCities = near.length ? near : cities;
-  const origin = 'Aiuruoca, MG';
-  const stops = routeCities.map((city) => city.query || city.city);
-  let maps = '';
-  if (stops.length === 1) {
-    maps = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(stops[0])}&travelmode=driving`;
-  } else if (stops.length > 1) {
-    const destination = stops[stops.length - 1];
-    const waypoints = stops.slice(0, -1).join('|');
-    maps = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&waypoints=${encodeURIComponent(waypoints)}&travelmode=driving`;
+}
+function feiraLabPayload(people) {
+  const greens = feiraGreenIds();
+  const open = feiraOrders().filter((order) => order.lab && feiraStageOf(order) !== 'entregue');
+  return {
+    greens: greens.size,
+    people: people.map((person) => ({
+      ...person,
+      orders: open.filter((order) => order.buyerId === person.id).map((order) => ({
+        id: order.id,
+        number: order.number,
+        stage: feiraStageOf(order),
+        total: order.total,
+        items: (order.items || []).map((item) => ({ name: item.name, unit: item.unit, qty: item.qty })),
+      })),
+    })),
+  };
+}
+function feiraSaveLab(people) {
+  feiraWriteKey('lab', people.map((person) => ({ id: person.id, count: person.count, address: person.address })));
+}
+
+app.get('/feira/api/lab', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca testa a triagem.' });
+  res.json(feiraLabPayload(feiraLabPeople()));
+});
+
+app.put('/feira/api/lab', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca testa a triagem.' });
+  const people = feiraLabPeople(req.body && req.body.people);
+  feiraSaveLab(people);
+  persist();
+  res.json({ ok: true, ...feiraLabPayload(people) });
+});
+
+app.post('/feira/api/lab/generate', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca testa a triagem.' });
+  const people = feiraLabPeople(req.body && req.body.people);
+  const greens = feiraGreenIds();
+  if (!greens.size) return res.status(400).json({ error: 'Não há hortaliça com estoque.' });
+  const incoming = new Map((Array.isArray(req.body && req.body.people) ? req.body.people : []).map((person) => [person && person.id, person]));
+  const orders = feiraOrders();
+  const created = [];
+  for (const person of people) {
+    const raw = incoming.get(person.id) || {};
+    const sent = Array.isArray(raw.items) ? raw.items : [];
+    const picked = [];
+    const seen = new Set();
+    for (const line of sent) {
+      const id = feiraClip(line && line.id, 80);
+      if (!id || seen.has(id) || !greens.has(id)) continue;
+      seen.add(id);
+      picked.push({ id, qty: 1, name: line.name, unit: line.unit, price: line.price });
+      if (picked.length >= person.count) break;
+    }
+    if (picked.length < person.count) {
+      return res.status(400).json({ error: `${person.name} precisa de ${person.count} hortaliças e só há ${Math.max(picked.length, greens.size)} com estoque.` });
+    }
+    const items = feiraOrderItems(picked);
+    if (!items || items.length !== person.count) {
+      return res.status(400).json({ error: `Não foi possível montar a cesta de ${person.name}.` });
+    }
+    const products = feiraMoney(items.reduce((sum, item) => sum + item.line, 0));
+    const order = {
+      id: uuidv4(),
+      number: feiraOrderNumber(orders),
+      createdAt: new Date().toISOString(),
+      buyerId: person.id,
+      store: 'Raiz da Mantiqueira',
+      status: 'feito',
+      paymentMethod: 'pix',
+      paymentStatus: 'unpaid',
+      items,
+      products,
+      freight: 0,
+      contribution: 0,
+      total: products,
+      address: person.address,
+      delivery: {
+        id: 'lab',
+        title: 'Entrega de teste',
+        place: `${person.address.city} - ${person.address.state}`,
+        method: 'Entrega',
+      },
+      stage: 'separar',
+      marks: {},
+      receipt: null,
+      lab: true,
+    };
+    orders.unshift(order);
+    created.push(order.number);
   }
-  res.json({
-    origin,
-    stops: [origin, ...stops],
-    maps,
-    pick: [...total.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt')),
-    cities,
-  });
+  feiraWriteKey('orders', orders.slice(0, 400));
+  feiraSaveLab(people);
+  persist();
+  res.json({ ok: true, created, ...feiraLabPayload(people) });
+});
+
+app.delete('/feira/api/lab/orders', (req, res) => {
+  const buyer = feiraBuyerFromReq(req);
+  if (!buyer || !buyer.admin) return res.status(403).json({ error: 'Só a banca testa a triagem.' });
+  const orders = feiraOrders();
+  const kept = orders.filter((order) => !order.lab);
+  feiraWriteKey('orders', kept);
+  persist();
+  res.json({ ok: true, removed: orders.length - kept.length, ...feiraLabPayload(feiraLabPeople()) });
 });
 
 app.get(['/feira', '/feira/'], feiraGuard, (_req, res) => sendFeiraIndex(res));
