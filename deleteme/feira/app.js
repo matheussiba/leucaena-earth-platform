@@ -339,6 +339,8 @@ const DELIVERIES = [
 
 const state = {
   query: '',
+  seal: '',
+  deliveries: null,
   cart: [],
   user: null,
   delivery: null,
@@ -353,8 +355,18 @@ const state = {
   store: null,
   labPeople: [],
   labGreens: 11,
+  editKey: '',
+  editDraft: null,
+  orderMessage: '',
 };
 const ORDER_STATUS = { feito: 'Pedido Feito', preparado: 'Preparado', entregue: 'Entregue' };
+const PAY_STATUS = { pending: 'Pendente', paid: 'Pago', refused: 'Recusado', unpaid: 'Pendente' };
+const SEAL_FILTERS = [
+  ['', 'Todos'],
+  ['ORG', 'Orgânico certificado'],
+  ['AE', 'Agroecológico'],
+  ['ART', 'Artesanal'],
+];
 const ADDRESS_TYPES = { residence: 'Entregar na minha residência', concierge: 'Entregar na portaria' };
 
 let adminDraft = null;
@@ -431,6 +443,9 @@ function formatUnit(p) {
   if (pack.sale === 'litro') return w || '1 L';
   return w || 'unidade';
 }
+function sealHit(p) {
+  return !state.seal || (p.seals || []).includes(state.seal);
+}
 function visibleItems(section) {
   const q = queryNorm();
   let list = section.id === 'ofertas'
@@ -439,8 +454,16 @@ function visibleItems(section) {
   if (section.id === 'ofertas') {
     list = list.slice().sort((a, b) => (a.offerRank ?? 50) - (b.offerRank ?? 50));
   }
+  list = list.filter(sealHit);
   if (!q) return list;
   return list.filter((p) => productHit(p, q));
+}
+function paintSealFilters() {
+  const box = document.getElementById('seal-filters');
+  if (!box) return;
+  box.innerHTML = SEAL_FILTERS.map(([id, label]) => (
+    `<button type="button" class="seal-filter${state.seal === id ? ' is-on' : ''}" data-seal="${id}">${label}</button>`
+  )).join('');
 }
 function isDual(section, p) {
   return p.dualWhere === section.id;
@@ -478,10 +501,22 @@ function currentStoreSlug() {
 function cartStorageKey() {
   return `${CART_KEY}:${currentStoreSlug()}`;
 }
-function mediaHTML(p, ribbon) {
+function canEditShop() {
+  const user = state.user;
+  if (!user) return false;
+  if (user.admin) return true;
+  if (user.role === 'producer') return !user.storeSlug || user.storeSlug === currentStoreSlug();
+  return false;
+}
+function pencilHTML(p, key) {
+  if (!key || !canEditShop() || state.previewing) return '';
+  const open = state.editKey === key;
+  return `<button type="button" class="edit-pencil" data-edit="${esc(key)}" aria-expanded="${open ? 'true' : 'false'}" aria-label="Editar ${esc(p.name)}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>`;
+}
+function mediaHTML(p, ribbon, key) {
   const picture = p.thumb ? `<img class="thumb" src="${esc(p.thumb)}" alt="" />` : artwork(p);
   const flag = ribbon ? '<span class="offer-flag">Oferta</span>' : '';
-  return `<div class="media">${flag}${picture}<div class="stepper-slot" data-stepper="${p.id}">${stepperHTML(p.id)}</div></div>`;
+  return `<div class="media">${flag}${picture}${pencilHTML(p, key)}<div class="stepper-slot" data-stepper="${p.id}">${stepperHTML(p.id)}</div></div>`;
 }
 function metaHTML(p) {
   return `<button type="button" class="pcard-open" data-open="${p.id}">
@@ -492,22 +527,22 @@ function metaHTML(p) {
     <span class="stock">${stockLabel(p.stock)}</span>
   </button>`;
 }
-function cardHTML(p, ribbon) {
-  return `<article class="pcard">${mediaHTML(p, ribbon)}${metaHTML(p)}</article>`;
+function cardHTML(p, ribbon, key) {
+  const editing = Boolean(key && state.editKey === key && state.editDraft);
+  return `<article class="pcard${editing ? ' is-editing' : ''}">${mediaHTML(p, ribbon, key)}${metaHTML(p)}${editing ? itemEditHTML(state.editDraft) : ''}</article>`;
 }
-function dualMark(p) {
-  if (p.dualWhere === 'ofertas') {
-    return `<span class="star" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="#E2B43A" stroke="#8C7010" stroke-width="1.2" stroke-linejoin="round" d="m12 2.4 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.2 6.2 20.3l1.1-6.5L2.6 9.2l6.5-.9z"/></svg></span>`;
-  }
-  return `<span class="dot" style="background:${p.dot || CLAY}"></span>`;
+function dualMark() {
+  return `<span class="star" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="#E2B43A" stroke="#8C7010" stroke-width="1.2" stroke-linejoin="round" d="m12 2.4 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.2 6.2 20.3l1.1-6.5L2.6 9.2l6.5-.9z"/></svg></span>`;
 }
-function dualHTML(p, ribbon) {
-  return `<article class="dual">
+function dualHTML(p, ribbon, key) {
+  const editing = Boolean(key && state.editKey === key && state.editDraft);
+  return `<article class="dual${editing ? ' is-editing' : ''}">
     <div class="dual-copy" data-open="${p.id}" tabindex="0">
       <p class="dual-tag">${dualMark(p)}${esc(p.tag || p.name)}</p>
       <p class="dual-text">${esc(p.editorial || p.blurb)}</p>
     </div>
-    <div class="dual-side">${mediaHTML(p, ribbon)}${metaHTML(p)}</div>
+    <div class="dual-side">${mediaHTML(p, ribbon, key)}${metaHTML(p)}</div>
+    ${editing ? itemEditHTML(state.editDraft) : ''}
   </article>`;
 }
 
@@ -516,6 +551,20 @@ function renderNav() {
     `<a class="cat-pill" href="#${s.id}">${esc(s.nav || s.title)}</a>`
   )).join('');
   document.getElementById('catlinks').innerHTML = html;
+  syncCatOverflow();
+}
+function syncCatOverflow() {
+  const bar = document.getElementById('catlinks');
+  const prev = document.getElementById('cat-prev');
+  const next = document.getElementById('cat-next');
+  if (!bar || !prev || !next) return;
+  prev.hidden = true;
+  next.hidden = true;
+  bar.classList.remove('is-fit');
+  const overflow = bar.scrollWidth > bar.clientWidth + 1;
+  prev.hidden = !overflow;
+  next.hidden = !overflow;
+  if (!overflow) bar.classList.add('is-fit');
 }
 
 function bindSpy() {
@@ -548,12 +597,13 @@ function renderVitrine() {
   const q = queryNorm();
   const results = document.getElementById('results');
   const shelves = document.getElementById('shelves');
-  const pool = PRODUCTS.filter((p) => p.active !== false);
+  const pool = PRODUCTS.filter((p) => p.active !== false && sealHit(p));
   const matched = !q ? pool : pool.filter((p) => productHit(p, q));
   renderNav();
-  if (q && !matched.length) {
+  paintSealFilters();
+  if ((q || state.seal) && !matched.length) {
     results.textContent = '';
-    shelves.innerHTML = `<div class="empty"><p class="empty-title">Nada com esse nome na banca.</p><p>Tente o nome do produto: folha, polpa, mel, sabonete.</p></div>`;
+    shelves.innerHTML = `<div class="empty"><p class="empty-title">Nada com esse filtro na banca.</p><p>Tente o nome do produto ou outro selo.</p></div>`;
     if (spy) spy.disconnect();
     return;
   }
@@ -570,7 +620,8 @@ function renderVitrine() {
       : '';
     const cards = items.map((p) => {
       const ribbon = section.id !== 'ofertas' && isOffer(p);
-      return isDual(section, p) ? dualHTML(p, ribbon) : cardHTML(p, ribbon);
+      const key = `${section.id}:${p.id}`;
+      return isDual(section, p) ? dualHTML(p, ribbon, key) : cardHTML(p, ribbon, key);
     }).join('');
     return `<section class="shelf" id="${section.id}">
       <div class="section-head"><h2 class="section-title">${esc(section.title)}</h2>${lead}</div>
@@ -630,9 +681,71 @@ function paintUser() {
     adminOpen.hidden = !staff;
     adminOpen.textContent = producer ? 'Configurar a loja' : 'Gerir produtos';
   }
+  const watchBtn = document.getElementById('order-watch');
+  if (watchBtn) watchBtn.hidden = !staff;
+  if (staff) watchOrders();
+}
+let orderWatchTimer = 0;
+let seenOrderIds = null;
+function orderNoticeText(order) {
+  const who = (order.address && order.address.name) || 'Cliente';
+  return `Pedido novo #${order.number} na ${order.store || STORE.name}. ${who}, ${brl.format(order.total)}. Pix ${PAY_STATUS[payKey(order)]}.`;
+}
+function showOrderNotice(order) {
+  const box = document.getElementById('order-alert');
+  const text = orderNoticeText(order);
+  if (box) {
+    box.hidden = false;
+    box.innerHTML = `<p>${esc(text)}</p>
+      <button type="button" class="btn-ghost" id="order-alert-copy">Copiar aviso</button>
+      <a class="btn-primary" id="order-alert-zap" target="_blank" rel="noopener" href="https://wa.me/${esc(STORE.whatsapp)}?text=${encodeURIComponent(text)}">WhatsApp</a>
+      <button type="button" class="linkish" id="order-alert-close">Fechar</button>`;
+  }
+  toast(text);
+  if (window.Notification && Notification.permission === 'granted') {
+    try { new Notification('Pedido novo', { body: text }); } catch { /* ignore */ }
+  }
+}
+async function pollOrders() {
+  if (!state.user || (!state.user.admin && state.user.role !== 'producer')) return;
+  try {
+    const res = await fetch('/feira/api/orders', { headers: buyerAuthHeaders(), cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const orders = (data.orders || []).filter((order) => !order.lab);
+    const ids = new Set(orders.map((order) => order.id));
+    if (!seenOrderIds) {
+      seenOrderIds = ids;
+      return;
+    }
+    const fresh = orders.find((order) => !seenOrderIds.has(order.id));
+    seenOrderIds = ids;
+    if (fresh) showOrderNotice(fresh);
+  } catch { /* next poll */ }
+}
+function watchOrders() {
+  if (orderWatchTimer || !state.user || (!state.user.admin && state.user.role !== 'producer')) return;
+  pollOrders();
+  orderWatchTimer = setInterval(pollOrders, 25000);
+}
+function deliveryList() {
+  const list = Array.isArray(state.deliveries) && state.deliveries.length ? state.deliveries : DELIVERIES;
+  return list.map((d) => ({
+    ...d,
+    status: d.open ? 'Aberto' : 'Fechado',
+    note: d.note || d.day || '',
+  }));
 }
 function deliveryById(id) {
-  return DELIVERIES.find((d) => d.id === id) || null;
+  return deliveryList().find((d) => d.id === id) || null;
+}
+async function loadDeliveries() {
+  try {
+    const res = await fetch(`/feira/api/deliveries?store=${encodeURIComponent(currentStoreSlug())}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.deliveries) && data.deliveries.length) state.deliveries = data.deliveries;
+  } catch { /* keep the current routes */ }
 }
 function paintDelivery() {
   const label = document.getElementById('delivery-label');
@@ -662,7 +775,7 @@ function shipNote() {
 function paintLoc() {
   const box = document.getElementById('loc-options');
   if (!box) return;
-  box.innerHTML = DELIVERIES.map((d) => `
+  box.innerHTML = deliveryList().map((d) => `
     <button type="button" class="loc-card${d.open ? '' : ' is-closed'}" id="card_delivery_${d.id}" data-delivery="${d.id}"${d.open ? '' : ' disabled'}>
       <div class="loc-top">
         <span class="loc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="17.5" r="3.5"></circle><circle cx="18.5" cy="17.5" r="3.5"></circle><path d="M5.5 17.5 9 8h5l2.5 9.5M9 8l-1-3H6"></path></svg></span>
@@ -942,6 +1055,7 @@ function applyBuyer(data) {
     token: data.token,
   });
   paintUser();
+  renderVitrine();
   if (producer && data.storeSlug && currentStoreSlug() !== data.storeSlug) {
     location.assign(`/feira/loja/${encodeURIComponent(data.storeSlug)}`);
   }
@@ -998,6 +1112,32 @@ function showAccount(tab, orderId) {
   else renderOrdersList();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
+function payKey(order) {
+  return order && (order.paymentStatus === 'paid' || order.paymentStatus === 'refused') ? order.paymentStatus : 'pending';
+}
+function payControl(order, staff) {
+  const key = payKey(order);
+  if (!staff) return `<span class="pay-pill is-${key}">${PAY_STATUS[key]}</span>`;
+  const options = ['pending', 'paid', 'refused'].map((id) => (
+    `<option value="${id}"${key === id ? ' selected' : ''}>${PAY_STATUS[id]}</option>`
+  )).join('');
+  return `<select class="status-select pay-select is-${key}" data-pay="${esc(order.id)}">${options}</select>`;
+}
+function timelineHTML(order) {
+  const stage = order.stage || '';
+  const line = order.timeline && typeof order.timeline === 'object' ? order.timeline : {};
+  const steps = [
+    ['feito', 'Feito', line.feito || order.createdAt, true],
+    ['separado', 'Separado', line.separado, stage === 'entregar' || stage === 'entrega' || stage === 'entregue' || order.status === 'preparado' || order.status === 'entregue'],
+    ['caminho', 'A caminho', line.caminho, stage === 'entrega' || stage === 'entregue'],
+    ['entregue', 'Entregue', line.entregue, stage === 'entregue' || order.status === 'entregue'],
+  ];
+  return `<ol class="order-steps">${steps.map(([id, label, when, on]) => `
+    <li class="${on ? 'is-on' : ''}">
+      <strong>${label}</strong>
+      <span>${when ? esc(fmtWhen(when)) : (on ? 'Atualizado' : 'Aguardando')}</span>
+    </li>`).join('')}</ol>`;
+}
 function statusControl(order, admin) {
   if (!admin) return `<span class="status-pill is-${esc(order.status)}">${esc(ORDER_STATUS[order.status] || order.status)}</span>`;
   const options = Object.entries(ORDER_STATUS).map(([id, label]) => (
@@ -1031,7 +1171,7 @@ async function renderOrdersList() {
           <td><div class="order-actions"><button type="button" class="order-badge" data-order="${esc(order.id)}">#${esc(order.number)}</button>${order.lab ? '<em class="lab-tag">Teste</em>' : ''}${order.archived ? '<em class="lab-tag">Arquivado</em>' : ''}${staff ? '' : `<button type="button" class="repeat-link" data-repeat="${esc(order.id)}">Repetir compra</button>`}</div></td>
           <td><div class="store-cell"><img src="/img/leucaena-earth-logo.png" alt="" /><span>${esc(order.store)}</span></div></td>
           <td>${brl.format(order.total)}</td>
-          <td><span class="pay-pill">${brl.format(order.total)} <span>(PIX)</span></span></td>
+          <td><span class="pay-pill is-${payKey(order)}">${brl.format(order.total)} <span>(PIX · ${PAY_STATUS[payKey(order)]})</span></span></td>
           <td>${statusControl(order, staff)}</td>
           <td>${esc(fmtDay(order.createdAt))}</td>
           <td>${esc(order.delivery && order.delivery.title)}</td>
@@ -1048,30 +1188,95 @@ function fullAddress(address) {
     .filter(Boolean).join(', ');
 }
 function whatsText(order, pix) {
+  const mark = {
+    order: '\u{1F4E6}',
+    cart: '\u{1F6D2}',
+    money: '\u{1F4B0}',
+    pay: '\u{1F4B3}',
+    truck: '\u{1F69A}',
+  };
   const lines = order.items.map((item, i) => `${i + 1}) ${item.qty} × ${item.name} (${item.unit}) = ${brl.format(item.line)}`);
   const address = order.address || {};
-  let text = `*📦 Pedido #${order.number} - ${order.store}*\n\n*🛒 Produtos*\n\n${lines.join('\n')}\n`;
-  text += `\n*💰 Financeiro*\n\nProdutos: ${brl.format(order.products)}\nFrete: ${brl.format(order.freight)}\nContribuição: ${brl.format(order.contribution)}\nTOTAL: ${brl.format(order.total)}\n`;
-  text += `*A PAGAR: ${brl.format(order.total)}*\n`;
-  if (pix && pix.key) text += `Nome da conta Pix: ${pix.name}\nTipo: ${pix.type}\nChave Pix: ${pix.key}\n`;
-  text += `\n*🚚 Entrega*\n\n*Prazo: ${order.delivery.title}*\nCliente: ${address.name}\nEndereço: ${fullAddress(address)}\n`;
+  const pay = pix && typeof pix === 'object' ? pix : {};
+  let text = `*${mark.order} Pedido #${order.number} - ${order.store}*\n\n`;
+  text += `*${mark.cart} Produtos*\n\n${lines.join('\n')}\n`;
+  text += `\n*${mark.money} Financeiro*\n\nProdutos: ${brl.format(order.products)}\nFrete: ${brl.format(order.freight)}\nContribuição: ${brl.format(order.contribution)}\nTOTAL: ${brl.format(order.total)}\n`;
+  text += `*${payKey(order) === 'paid' ? 'PAGO' : 'A PAGAR'}: ${brl.format(order.total)}*\n`;
+  text += `\n*${mark.pay} Pagamento Pix*\n\n`;
+  text += `Valor: ${brl.format(order.total)}\n`;
+  if (pay.key) {
+    if (pay.name) text += `Nome da conta: ${pay.name}\n`;
+    if (pay.type) text += `Tipo da chave: ${pay.type}\n`;
+    text += `Chave Pix: ${pay.key}\n`;
+  } else {
+    text += 'A banca ainda não cadastrou a chave Pix.\n';
+  }
+  text += `\n*${mark.truck} Entrega*\n\n*Prazo: ${order.delivery.title}*\nCliente: ${address.name}\nEndereço: ${fullAddress(address)}\n`;
   if (address.recipient) text += `Destinatário: ${address.recipient}\n`;
   text += `${ADDRESS_TYPES[address.deliveryType] || ADDRESS_TYPES.residence}\n`;
   return text;
+}
+async function copyOrderMessage() {
+  const text = state.orderMessage || '';
+  if (!text) {
+    toast('Não há mensagem para copiar.');
+    return;
+  }
+  const fallback = () => {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.left = '-9999px';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        if (!fallback()) throw new Error('copy');
+      }
+    } else if (!fallback()) {
+      throw new Error('copy');
+    }
+    toast('Mensagem copiada.');
+    const old = document.getElementById('copy-fallback');
+    if (old) old.remove();
+  } catch {
+    let box = document.getElementById('copy-fallback');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'copy-fallback';
+      box.className = 'copy-fallback';
+      const anchor = document.querySelector('.order-msg-actions') || document.querySelector('[data-copy-order]');
+      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(box, anchor.nextSibling);
+      else document.getElementById('orders-main').appendChild(box);
+    }
+    box.innerHTML = '<p>Selecione a mensagem e copie.</p><textarea readonly></textarea>';
+    const area = box.querySelector('textarea');
+    area.value = text;
+    area.focus();
+    area.select();
+    toast('Selecione a mensagem e copie.');
+  }
 }
 async function renderOrderDetail(id) {
   state.accountOrderId = id;
   const main = document.getElementById('orders-main');
   main.innerHTML = '<div class="orders-card"><div class="orders-empty">Abrindo o pedido…</div></div>';
   try {
-    const [orderRes, pixRes] = await Promise.all([
-      fetch(`/feira/api/orders/${id}`, { headers: buyerAuthHeaders(), cache: 'no-store' }),
-      fetch('/feira/api/pix', { cache: 'no-store' }),
-    ]);
+    const orderRes = await fetch(`/feira/api/orders/${id}`, { headers: buyerAuthHeaders(), cache: 'no-store' });
     const data = await orderRes.json();
     if (!orderRes.ok) throw new Error(data.error || 'Pedido não encontrado.');
-    if (pixRes.ok) state.pix = await pixRes.json();
     const order = data.order;
+    const pixStore = order.storeId || currentStoreSlug();
+    const pixRes = await fetch(`/feira/api/pix?store=${encodeURIComponent(pixStore)}`, { cache: 'no-store' });
+    if (pixRes.ok) state.pix = await pixRes.json();
     const pix = state.pix || {};
     const address = order.address || {};
     const route = deliveryById(order.delivery && order.delivery.id);
@@ -1094,7 +1299,10 @@ async function renderOrderDetail(id) {
           <h2 class="order-total">Pedido #${esc(order.number)} · ${esc(fmtWhen(order.createdAt))}</h2>
           ${(data.staff || data.admin) ? '' : `<button type="button" class="order-whatsapp" id="repeat-order">Repetir compra</button>
           <p class="repeat-note">A banca atualiza o estoque toda semana. O que acabou não volta para o carrinho.</p>`}
-          <button type="button" class="order-whatsapp" id="order-whatsapp">Enviar cópia do pedido para o WhatsApp</button>
+          <p class="order-msg-actions">
+            <button type="button" class="order-whatsapp" id="order-whatsapp">Enviar cópia do pedido para o WhatsApp</button>
+            <button type="button" class="order-whatsapp" data-copy-order>Copiar mensagem</button>
+          </p>
           <hr />
           <p class="order-kicker">Comprovante</p>
           <label class="btn-ghost" style="display:inline-flex;align-items:center;height:40px;padding:0 14px;cursor:pointer;">
@@ -1111,6 +1319,7 @@ async function renderOrderDetail(id) {
           <p>${esc(STORE.phone)}</p>
           <p>${esc(STORE.email)}</p>
           <p class="order-kicker">Informações da entrega</p>
+          <p><button type="button" class="order-whatsapp" data-copy-order>Copiar mensagem</button></p>
           <h3>${esc(address.name)}</h3>
           ${address.email ? `<p>${esc(address.email)}</p>` : ''}
           <p>${esc(fullAddress(address))}</p>
@@ -1127,7 +1336,8 @@ async function renderOrderDetail(id) {
           <p>Contribuição: ${brl.format(order.contribution)}</p>
           <p class="order-total">TOTAL: ${brl.format(order.total)}</p>
           <p class="order-kicker">Pagamento</p>
-          <h3>A PAGAR: ${brl.format(order.total)}</h3>
+          <h3>${payKey(order) === 'paid' ? 'PAGO' : 'A PAGAR'}: ${brl.format(order.total)}</h3>
+          ${payControl(order, Boolean(data.staff || data.admin))}
         </div>
       </div>
       <aside class="order-side">
@@ -1135,12 +1345,16 @@ async function renderOrderDetail(id) {
         <p><strong>${esc(order.delivery.method)}</strong> ${esc(order.delivery.title)}</p>
         <p>Locais de entrega: <strong>${esc(order.delivery.place)}</strong></p>
         ${route ? `<p>${esc(route.note).replace(/\n/g, '<br />')}</p>` : ''}
+        <p class="order-kicker">Andamento</p>
+        ${timelineHTML(order)}
         <p class="order-kicker">Status</p>
         ${statusControl(order, Boolean(data.staff || data.admin))}
+        <p class="order-kicker">Pix</p>
+        ${payControl(order, Boolean(data.staff || data.admin))}
       </aside>
     </div>`;
     state.repeatSource = order;
-    main.dataset.whatsapp = whatsText(order, pix);
+    state.orderMessage = whatsText(order, pix);
     main.dataset.clientPhone = waDigits(address.phone);
   } catch (err) {
     main.innerHTML = `<div class="orders-card"><p class="orders-empty">${esc(err.message || 'Sem conexão com a banca.')}</p></div>`;
@@ -1432,7 +1646,7 @@ function basketInner(order) {
   const ready = stageReady(order);
   return `<header>
       <h4>${esc(address.name || 'Cliente')}</h4>
-      <p>#${esc(order.number)}${address.phone ? ` · ${esc(address.phone)}` : ''}</p>
+      <p>#${esc(order.number)}${address.phone ? ` · ${esc(address.phone)}` : ''} · Pix ${PAY_STATUS[payKey(order)]}</p>
     </header>
     <ul class="pack-list">${order.items.map((item) => {
       const face = lineFace(item);
@@ -1694,17 +1908,24 @@ async function shrinkAndSaveThumb(file, productId, index) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Não guardou a foto.');
-    if (adminDraft[index]) adminDraft[index].thumb = data.thumb;
+    if (adminDraft && adminDraft[index]) adminDraft[index].thumb = data.thumb;
+    if (state.editDraft && state.editDraft.id === productId) state.editDraft.thumb = data.thumb;
     const live = byId(productId);
     if (live) live.thumb = data.thumb;
     renderVitrine();
-    renderAdmin();
+    const bench = document.getElementById('orders-screen');
+    if (bench && !bench.hidden) renderAdmin();
     const status = document.getElementById('admin-status');
     if (status) status.textContent = 'Thumbnail leve guardado. Ele aparece só no cartão do produto.';
+    const editStatus = document.querySelector('[data-edit-status]');
+    if (editStatus) editStatus.textContent = 'Foto guardada neste item.';
   } catch (err) {
-    renderAdmin();
+    const bench = document.getElementById('orders-screen');
+    if (bench && !bench.hidden) renderAdmin();
     const status = document.getElementById('admin-status');
     if (status) status.textContent = err.message || 'Não guardou a foto.';
+    const editStatus = document.querySelector('[data-edit-status]');
+    if (editStatus) editStatus.textContent = err.message || 'Não guardou a foto.';
   }
 }
 async function renderStores() {
@@ -2162,6 +2383,7 @@ function normalizeDraft(p) {
   };
 }
 function benchPreview(p) {
+  state.previewing = true;
   const parts = [];
   if (isOffer(p)) {
     const offerView = p.dualWhere === 'ofertas' ? dualHTML(p, false) : cardHTML(p, false);
@@ -2172,9 +2394,10 @@ function benchPreview(p) {
   } else {
     parts.push(`<p class="bench-note">${isOffer(p) ? 'Na categoria, com a faixa Oferta' : 'Na categoria'}</p><div class="bench-stage">${cardHTML(p, isOffer(p))}</div>`);
   }
+  state.previewing = false;
   return parts.join('');
 }
-function benchRow(p, i) {
+function editFieldsHTML(p) {
   const sectionOpts = ADMIN_SECTIONS.map(([id, label]) => (
     `<option value="${id}"${p.section === id ? ' selected' : ''}>${label}</option>`
   )).join('');
@@ -2191,35 +2414,139 @@ function benchRow(p, i) {
     `<button type="button" class="tag-chip" data-untag="${esc(s)}">${esc(s)} ×</button>`
   )).join('');
   const words = wordsOf(p.editorial).length;
-  return `<article class="bench-row" data-i="${i}">
-    <div class="bench-fields">
-      <div class="admin-grid">
+  return `<div class="bench-block">
+      <p class="bench-kicker">O que é</p>
+      <div class="admin-grid bench-id">
         <label>Nome<input data-f="name" value="${esc(p.name)}" /></label>
         <label>Categoria<select data-f="section">${sectionOpts}</select></label>
+      </div>
+    </div>
+    <div class="bench-block">
+      <p class="bench-kicker">Preço e estoque</p>
+      <div class="admin-grid bench-money">
         <label>Preço<input data-f="price" inputmode="decimal" value="${p.price}" /></label>
         <label>De, preço cheio<input data-f="compareAt" inputmode="decimal" value="${p.compareAt ?? ''}" placeholder="vazio" /></label>
         <label>Estoque<input data-f="stock" inputmode="numeric" value="${p.stock}" /></label>
-        <label>Como vende<select data-f="sale">${saleOpts}</select></label>
+      </div>
+    </div>
+    <div class="bench-block">
+      <p class="bench-kicker">Como vende</p>
+      <div class="admin-grid">
+        <label>Tipo<select data-f="sale">${saleOpts}</select></label>
         <label>Quantidade<input data-f="netQty" inputmode="decimal" value="${p.netQty ?? ''}" placeholder="200" /></label>
         <label>Peso ou volume<select data-f="netUnit">${netOpts}</select></label>
       </div>
-      <p class="hint">Geleia: unidade e 200 g. Esponja: unidade e sem peso. Banana: por peso, 1 kg. Na banca aparece como <strong data-unit-now>${esc(formatUnit(p))}</strong>.</p>
+      <p class="hint">Na banca aparece como <strong data-unit-now>${esc(formatUnit(p))}</strong>.</p>
+    </div>
+    <div class="bench-block">
+      <p class="bench-kicker">Selos e tags</p>
       <div class="tag-picks">${tags}</div>
       <div class="tag-custom">${custom}</div>
-      <div class="admin-grid">
+      <div class="tag-add">
         <label>Nova tag<input data-f="newtag" maxlength="40" placeholder="Sem glúten" /></label>
         <button type="button" class="btn-ghost" data-add-tag>Adicionar tag</button>
       </div>
-      <div class="admin-checks">
-        <label><input type="checkbox" data-f="active"${p.active === false ? '' : ' checked'} /> À venda</label>
-        <label><input type="checkbox" data-f="offer"${p.offer ? ' checked' : ''} /> Oferta da semana</label>
-        <label><input type="checkbox" data-f="destaque"${p.dualWhere ? ' checked' : ''} /> Destaque</label>
-      </div>
-      <div class="admin-wide"><label>Frase curta<textarea data-f="blurb">${esc(p.blurb || '')}</textarea></label></div>
-      ${p.dualWhere ? `<div class="admin-wide"><label>Texto do destaque, até 35 palavras<textarea data-f="editorial">${esc(p.editorial || '')}</textarea></label><p class="hint" data-words>${words}/35</p></div>` : ''}
-      <div class="admin-wide"><label>Foto do thumbnail<input type="file" accept="image/*" data-photo="${esc(p.id)}" /></label></div>
-      ${p.thumb ? `<img class="admin-thumb" alt="" src="${esc(p.thumb)}" />` : '<p class="hint">Sem foto, o desenho fica no cartão. A foto enviada é reduzida para um thumbnail leve.</p>'}
-      <button type="button" class="linkish" data-admin-remove="${i}">Remover</button>
+    </div>
+    <div class="admin-checks">
+      <label><input type="checkbox" data-f="active"${p.active === false ? '' : ' checked'} /> À venda</label>
+      <label><input type="checkbox" data-f="offer"${p.offer ? ' checked' : ''} /> Oferta da semana</label>
+      <label><input type="checkbox" data-f="destaque"${p.dualWhere ? ' checked' : ''} /> Destaque</label>
+    </div>
+    <div class="admin-wide"><label>Frase curta<textarea data-f="blurb">${esc(p.blurb || '')}</textarea></label></div>
+    ${p.dualWhere ? `<div class="admin-wide"><label>Texto do destaque, até 35 palavras<textarea data-f="editorial">${esc(p.editorial || '')}</textarea></label><p class="hint" data-words>${words}/35</p></div>` : ''}
+    <div class="photo-row">
+      ${p.thumb ? `<img class="admin-thumb" alt="" src="${esc(p.thumb)}" />` : '<p class="hint">Sem foto, o desenho fica no cartão.</p>'}
+      <label class="photo-pick">Foto do cartão<input type="file" accept="image/*" data-photo="${esc(p.id)}" /></label>
+    </div>`;
+}
+function itemEditHTML(p) {
+  return `<div class="item-edit" data-edit-panel>
+    <div class="item-edit-head">
+      <p class="bench-kicker">Editar item</p>
+      <h3>${esc(p.name)}</h3>
+    </div>
+    ${editFieldsHTML(p)}
+    <div class="item-edit-actions">
+      <button type="button" class="btn-ghost" data-edit-close>Fechar</button>
+      <button type="button" class="btn-primary" data-edit-save>Salvar</button>
+    </div>
+    <p class="hint" data-edit-status></p>
+  </div>`;
+}
+function closeQuickEdit() {
+  state.editKey = '';
+  state.editDraft = null;
+  renderVitrine();
+}
+function openQuickEdit(key) {
+  if (!canEditShop()) return;
+  if (state.editKey === key) {
+    closeQuickEdit();
+    return;
+  }
+  const cut = key.indexOf(':');
+  const id = cut >= 0 ? key.slice(cut + 1) : key;
+  const p = byId(id);
+  if (!p) return;
+  state.editKey = key;
+  state.editDraft = normalizeDraft({ ...p, seals: [...(p.seals || [])] });
+  renderVitrine();
+  const panel = document.querySelector('[data-edit-panel]');
+  if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function paintQuickEdit() {
+  const p = state.editDraft;
+  const panel = document.querySelector('[data-edit-panel]');
+  if (!p || !panel) return;
+  p.unit = formatUnit(p);
+  const now = panel.querySelector('[data-unit-now]');
+  if (now) now.textContent = formatUnit(p);
+  const words = panel.querySelector('[data-words]');
+  if (words) words.textContent = `${wordsOf(p.editorial).length}/35`;
+}
+async function saveQuickEdit() {
+  const p = state.editDraft;
+  const status = document.querySelector('[data-edit-status]');
+  if (!p || !canEditShop()) return;
+  if (status) status.textContent = 'Salvando…';
+  p.unit = formatUnit(p);
+  if (p.dualWhere) p.editorial = clipWords(p.editorial, 35);
+  const products = PRODUCTS.map((item) => (item.id === p.id ? { ...p, seals: [...(p.seals || [])] } : item));
+  try {
+    const res = await fetch('/feira/api/catalog', {
+      method: 'PUT',
+      headers: buyerAuthHeaders(),
+      body: JSON.stringify({ products, storeId: (state.store && state.store.id) || currentStoreSlug() }),
+    });
+    if (!res.ok) {
+      if (status) status.textContent = 'Não salvou. Entre de novo como quem cuida desta loja.';
+      return;
+    }
+    const data = await res.json();
+    applyCatalog(Array.isArray(data.products) ? data.products : products);
+    persistCart();
+    state.editKey = '';
+    state.editDraft = null;
+    renderVitrine();
+    paintBadge();
+    toast('Item atualizado.');
+  } catch {
+    if (status) status.textContent = 'Sem conexão com a banca.';
+  }
+}
+function benchRow(p, i) {
+  return `<article class="bench-row" data-i="${i}">
+    <div class="bench-fields">
+      <header class="bench-head">
+        <div>
+          <p class="bench-kicker">Item da banca</p>
+          <h3>${esc(p.name || 'Sem nome')}</h3>
+        </div>
+        <p class="bench-now">${brl.format(Number(p.price) || 0)} · ${esc(formatUnit(p))}</p>
+      </header>
+      ${editFieldsHTML(p)}
+      <p class="hint">Geleia: unidade e 200 g. Esponja: unidade e sem peso. Banana: por peso, 1 kg.</p>
+      <button type="button" class="linkish" data-admin-remove="${i}">Remover este item</button>
     </div>
     <div class="bench-preview" data-preview>${benchPreview(p)}</div>
   </article>`;
@@ -2235,6 +2562,35 @@ function paintBenchPreview(index) {
   if (now) now.textContent = formatUnit(p);
   const words = row.querySelector('[data-words]');
   if (words) words.textContent = `${wordsOf(p.editorial).length}/35`;
+}
+function deliveryEditorRows() {
+  return deliveryList().map((d, i) => `<fieldset class="delivery-edit" data-delivery-row="${i}">
+      <label>Dia ou prazo<input data-d="title" value="${esc(d.title || '')}" maxlength="80" required /></label>
+      <label>Dia<input data-d="day" value="${esc(d.day || '')}" maxlength="40" /></label>
+      <label>Bairros<input data-d="place" value="${esc(d.place || '')}" maxlength="180" required /></label>
+      <label>Taxa<input data-d="fee" type="number" min="0" step="0.01" value="${esc(d.fee ?? 0)}" /></label>
+      <label>Mínimo<input data-d="min" type="number" min="0" step="0.01" value="${esc(d.min ?? 0)}" /></label>
+      <label>Frete grátis a partir de<input data-d="freeFrom" type="number" min="0" step="0.01" value="${esc(d.freeFrom ?? 0)}" /></label>
+      <label>Observação<input data-d="note" value="${esc(d.note || '')}" maxlength="600" /></label>
+      <label class="delivery-open"><input data-d="open" type="checkbox"${d.open ? ' checked' : ''} /> Rota aberta</label>
+      <input type="hidden" data-d="id" value="${esc(d.id || '')}" />
+    </fieldset>`).join('');
+}
+function readDeliveryEditor() {
+  return [...document.querySelectorAll('[data-delivery-row]')].map((row) => {
+    const val = (key) => row.querySelector(`[data-d="${key}"]`);
+    return {
+      id: val('id').value,
+      title: val('title').value,
+      day: val('day').value,
+      place: val('place').value,
+      fee: val('fee').value,
+      min: val('min').value,
+      freeFrom: val('freeFrom').value,
+      note: val('note').value,
+      open: val('open').checked,
+    };
+  });
 }
 function renderAdmin() {
   const pix = state.pix || {};
@@ -2259,6 +2615,13 @@ function renderAdmin() {
       <label>WhatsApp, só números<input name="whatsapp" value="${esc(store.whatsapp || '')}" maxlength="20" /></label>
       <button type="submit" class="btn-primary">Salvar loja</button>
     </form>
+    <form id="store-deliveries" class="admin-pix">
+      <h3>Entrega</h3>
+      <p class="hint">Bairros, taxa e dia de cada rota desta loja.</p>
+      <div id="delivery-rows">${deliveryEditorRows()}</div>
+      <button type="button" class="btn-ghost" id="delivery-add">Nova rota</button>
+      <button type="submit" class="btn-primary">Salvar entregas</button>
+    </form>
     <form id="admin-pix" class="admin-pix">
       <h3>Pix da banca</h3>
       <label>Nome da conta<input name="name" value="${esc(pix.name || '')}" maxlength="80" /></label>
@@ -2282,7 +2645,11 @@ function placeDestaque(p) {
   p.dot = p.dot || '#B8522E';
 }
 function patchDraft(index, field, el) {
-  const p = adminDraft[index];
+  const p = adminDraft && adminDraft[index];
+  if (!p) return;
+  patchItem(p, field, el);
+}
+function patchItem(p, field, el) {
   if (!p || field === 'newtag') return;
   if (field === 'price' || field === 'stock' || field === 'netQty') {
     const n = Number(String(el.value).replace(',', '.'));
@@ -2312,7 +2679,7 @@ function patchDraft(index, field, el) {
     return;
   }
   if (field === 'seal') {
-    const row = el.closest('.bench-row');
+    const row = el.closest('.bench-row, .item-edit');
     const preset = [...row.querySelectorAll('[data-f="seal"]:checked')].map((box) => box.value);
     const custom = (p.seals || []).filter((s) => !SEAL[s]);
     p.seals = preset.concat(custom);
@@ -2401,6 +2768,7 @@ async function boot() {
     console.error('ids duplicados na feira');
   }
   await loadCatalog();
+  await loadDeliveries();
   state.cart = loadCart();
   state.delivery = loadDelivery();
   await adoptUser();
@@ -2408,6 +2776,7 @@ async function boot() {
   paintUser();
   paintDelivery();
   paintLoc();
+  watchOrders();
   paintBadge();
   renderVitrine();
 
@@ -2418,12 +2787,89 @@ async function boot() {
     renderVitrine();
   });
   document.getElementById('search-form').addEventListener('submit', (e) => e.preventDefault());
+  document.getElementById('seal-filters').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-seal]');
+    if (!btn) return;
+    state.seal = btn.dataset.seal || '';
+    renderVitrine();
+  });
+  document.getElementById('order-watch').addEventListener('click', async () => {
+    if (!window.Notification) {
+      toast('Este navegador não mostra aviso. O pedido novo aparece aqui na página.');
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    toast(permission === 'granted' ? 'Aviso de pedido novo ligado.' : 'Sem permissão do navegador. O aviso continua nesta página.');
+  });
+  document.getElementById('order-alert').addEventListener('click', async (e) => {
+    if (e.target.closest('#order-alert-close')) {
+      document.getElementById('order-alert').hidden = true;
+      return;
+    }
+    if (e.target.closest('#order-alert-copy')) {
+      const text = document.querySelector('#order-alert p');
+      try {
+        await navigator.clipboard.writeText(text ? text.textContent : '');
+        toast('Aviso copiado.');
+      } catch {
+        toast('Não copiou o aviso.');
+      }
+    }
+  });
   document.getElementById('search-clear').addEventListener('click', () => {
     qInput.value = '';
     state.query = '';
     document.getElementById('search-clear').hidden = true;
     renderVitrine();
     qInput.focus();
+  });
+  const vitrine = document.getElementById('vitrine');
+  vitrine.addEventListener('input', (e) => {
+    const panel = e.target.closest('.item-edit');
+    const field = e.target.dataset.f;
+    if (!panel || !state.editDraft || !field || field === 'active' || field === 'destaque' || field === 'offer') return;
+    patchItem(state.editDraft, field, e.target);
+    paintQuickEdit();
+  });
+  vitrine.addEventListener('change', (e) => {
+    if (e.target.matches('[data-photo]')) {
+      const file = e.target.files && e.target.files[0];
+      if (file && state.editDraft) shrinkAndSaveThumb(file, e.target.dataset.photo, -1);
+      return;
+    }
+    const panel = e.target.closest('.item-edit');
+    const field = e.target.dataset.f;
+    if (!panel || !state.editDraft || !field) return;
+    patchItem(state.editDraft, field, e.target);
+    if (field === 'destaque' || field === 'offer' || field === 'section' || field === 'sale') {
+      renderVitrine();
+      const next = document.querySelector('[data-edit-panel]');
+      if (next) next.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else paintQuickEdit();
+  });
+  vitrine.addEventListener('click', (e) => {
+    if (e.target.closest('[data-edit-close]')) {
+      closeQuickEdit();
+      return;
+    }
+    if (e.target.closest('[data-edit-save]')) {
+      saveQuickEdit();
+      return;
+    }
+    const addTag = e.target.closest('[data-add-tag]');
+    if (addTag && state.editDraft) {
+      const panel = addTag.closest('.item-edit');
+      const input = panel && panel.querySelector('[data-f="newtag"]');
+      const tag = String((input && input.value) || '').trim().slice(0, 40);
+      if (tag && !(state.editDraft.seals || []).includes(tag)) state.editDraft.seals.push(tag);
+      renderVitrine();
+      return;
+    }
+    const untag = e.target.closest('[data-untag]');
+    if (untag && state.editDraft) {
+      state.editDraft.seals = (state.editDraft.seals || []).filter((s) => s !== untag.dataset.untag);
+      renderVitrine();
+    }
   });
 
   const nudgeCat = (dir) => {
@@ -2432,6 +2878,8 @@ async function boot() {
   };
   document.getElementById('cat-prev').addEventListener('click', () => nudgeCat(-1));
   document.getElementById('cat-next').addEventListener('click', () => nudgeCat(1));
+  window.addEventListener('resize', syncCatOverflow);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(syncCatOverflow);
   document.getElementById('catlinks').addEventListener('click', (e) => {
     const a = e.target.closest('a');
     if (!a) return;
@@ -2608,8 +3056,12 @@ async function boot() {
     if (e.target.closest('#order-whatsapp')) {
       const main = document.getElementById('orders-main');
       const phone = main.dataset.clientPhone || '';
-      const text = encodeURIComponent(main.dataset.whatsapp || '');
+      const text = encodeURIComponent(state.orderMessage || '');
       window.open(`https://wa.me/${phone}?text=${text}`, '_blank', 'noopener');
+      return;
+    }
+    if (e.target.closest('[data-copy-order]')) {
+      copyOrderMessage();
       return;
     }
     if (e.target.closest('#store-whatsapp')) {
@@ -2717,6 +3169,14 @@ async function boot() {
       if (result) result.innerHTML = '';
       return;
     }
+    const pay = e.target.closest('[data-pay]');
+    if (pay) {
+      const ok = await patchOrder(pay.dataset.pay, { paymentStatus: pay.value });
+      if (ok) toast('Pix atualizado.');
+      else if (state.accountOrderId) renderOrderDetail(state.accountOrderId);
+      else renderOrdersList();
+      return;
+    }
     const select = e.target.closest('[data-status]');
     if (!select) return;
     const ok = await patchOrder(select.dataset.status, { status: select.value });
@@ -2749,7 +3209,34 @@ async function boot() {
     };
     reader.readAsDataURL(file);
   });
+  document.getElementById('orders-screen').addEventListener('click', (e) => {
+    if (e.target.closest('#delivery-add')) {
+      const box = document.getElementById('delivery-rows');
+      if (!box) return;
+      state.deliveries = readDeliveryEditor().concat([{ id: `rota-${Date.now()}`, title: '', day: '', place: '', fee: 0, min: 0, freeFrom: 0, note: '', open: true }]);
+      box.innerHTML = deliveryEditorRows();
+    }
+  });
   document.getElementById('orders-screen').addEventListener('submit', async (e) => {
+    if (e.target.id === 'store-deliveries') {
+      e.preventDefault();
+      const status = document.getElementById('admin-status');
+      try {
+        const res = await fetch('/feira/api/deliveries', {
+          method: 'PUT',
+          headers: buyerAuthHeaders(),
+          body: JSON.stringify({ storeId: (state.store && state.store.id) || 'raiz', deliveries: readDeliveryEditor() }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Não salvou as entregas.');
+        state.deliveries = data.deliveries;
+        paintLoc();
+        if (status) status.textContent = 'Entregas salvas.';
+      } catch (err) {
+        if (status) status.textContent = err.message || 'Não salvou as entregas.';
+      }
+      return;
+    }
     if (e.target.id === 'store-profile') {
       e.preventDefault();
       const data = new FormData(e.target);
@@ -2811,7 +3298,10 @@ async function boot() {
     if (state.user && state.user.admin) writeSession({ signedOut: true });
     else writeSession(null);
     state.user = null;
+    state.editKey = '';
+    state.editDraft = null;
     paintUser();
+    renderVitrine();
     closeLayer('modal-auth');
   });
   document.getElementById('admin-open').addEventListener('click', () => {
@@ -2948,6 +3438,11 @@ async function boot() {
     const pick = e.target.closest('[data-delivery]');
     if (pick) {
       chooseDelivery(pick.dataset.delivery);
+      return;
+    }
+    const pencil = e.target.closest('[data-edit]');
+    if (pencil) {
+      openQuickEdit(pencil.dataset.edit);
       return;
     }
     const open = e.target.closest('[data-open]');
