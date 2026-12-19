@@ -305,42 +305,26 @@ const TOKEN_KEY = 'leucena_token';
 
 const DELIVERIES = [
   {
-    id: '3407',
-    title: 'Entrega em até 1 dia corrido',
+    id: 'casa',
+    title: 'Entrega na casa',
     open: true,
     status: 'Aberto',
-    min: 100,
-    fee: 6,
-    freeFrom: 160,
-    place: 'Porto Seguro - BA',
-    note: 'Delivery de segunda a sexta.\nATENÇÃO: O VALOR DE FRETE GRÁTIS A PARTIR DE 160,00 SOMENTE É PARA PORTO SEGURO. AS DEMAIS LOCALIDADES O FRETE É A COMBINAR. O VALOR DA TAXA DE ENTREGA PODE VARIAR DE ACORDO COM A LOCALIDADE. O MÍNIMO É R$ 6,00. O PEDIDO DEVE SER REALIZADO COM 24 HORAS DE ANTECEDÊNCIA.\nQUANDO FINALIZAR O PEDIDO É NECESSÁRIO ENTRAR EM CONTATO PELO ZAP: 73 998273001 PARA COMBINAR O HORÁRIO E LOCAL DA ENTREGA. OS PEDIDOS DEVEM SER REALIZADOS COM 24 HORAS DE ANTECEDÊNCIA.',
-  },
-  {
-    id: '2458',
-    title: 'Entrega qui 24',
-    open: false,
-    status: 'Fechado',
-    min: 50,
-    fee: 6,
-    place: 'Porto Seguro - BA',
-    note: 'A plataforma de compras encerra o recebimento de pedidos às 12 horas de quarta-feira. Na quinta-feira pela manhã será feita a entrega.\nORLA NORTE, MUNDAÍ, PARAÍSO DOS PATAXÓS, CENTRO E OUTEIROS\nA PARTIR DAS 7:00',
-  },
-  {
-    id: '3546',
-    title: 'Entrega qui 24',
-    open: false,
-    status: 'Fechado',
-    min: 70,
-    fee: 10,
-    place: 'Porto Seguro - BA',
-    note: 'A plataforma de compras encerra o recebimento de pedidos às 12 horas de quarta-feira. Na quinta-feira pela manhã será feita a entrega.\nBairros de Porto Seguro.\nA PARTIR DAS 7:00 HORAS',
+    min: 0,
+    fee: 0,
+    freeFrom: 0,
+    place: 'Na casa do cliente',
+    note: 'A entrega é feita na casa do cliente.',
   },
 ];
 
 const state = {
   query: '',
   seal: '',
+  filters: { seal: '', tag: '', section: '', priceMin: '', priceMax: '', offer: false, stock: false, destaque: false },
   deliveries: null,
+  editDeliveryId: '',
+  newDeliveryId: '',
+  benchOpen: -1,
   cart: [],
   user: null,
   delivery: null,
@@ -443,8 +427,29 @@ function formatUnit(p) {
   if (pack.sale === 'litro') return w || '1 L';
   return w || 'unidade';
 }
-function sealHit(p) {
-  return !state.seal || (p.seals || []).includes(state.seal);
+function filterCount() {
+  const f = state.filters;
+  return [f.seal, f.tag, f.section, f.priceMin, f.priceMax, f.offer, f.stock, f.destaque].filter(Boolean).length;
+}
+function filtersOn() {
+  return filterCount() > 0;
+}
+function filterHit(p) {
+  const f = state.filters;
+  if (f.seal && !(p.seals || []).includes(f.seal)) return false;
+  if (f.tag && !(p.seals || []).includes(f.tag)) return false;
+  if (f.section && p.section !== f.section) return false;
+  if (f.offer && !isOffer(p)) return false;
+  if (f.stock && !(Number(p.stock) > 0)) return false;
+  if (f.destaque && !p.dualWhere) return false;
+  if (f.priceMin !== '' && Number(p.price) < Number(f.priceMin)) return false;
+  if (f.priceMax !== '' && Number(p.price) > Number(f.priceMax)) return false;
+  return true;
+}
+function catalogTags() {
+  const tags = new Set();
+  PRODUCTS.forEach((p) => (p.seals || []).forEach((s) => { if (!SEAL[s]) tags.add(s); }));
+  return [...tags].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 }
 function visibleItems(section) {
   const q = queryNorm();
@@ -454,16 +459,63 @@ function visibleItems(section) {
   if (section.id === 'ofertas') {
     list = list.slice().sort((a, b) => (a.offerRank ?? 50) - (b.offerRank ?? 50));
   }
-  list = list.filter(sealHit);
+  list = list.filter(filterHit);
   if (!q) return list;
   return list.filter((p) => productHit(p, q));
 }
 function paintSealFilters() {
   const box = document.getElementById('seal-filters');
   if (!box) return;
-  box.innerHTML = SEAL_FILTERS.map(([id, label]) => (
-    `<button type="button" class="seal-filter${state.seal === id ? ' is-on' : ''}" data-seal="${id}">${label}</button>`
-  )).join('');
+  const n = filterCount();
+  box.innerHTML = `<button type="button" class="filter-icon${n ? ' is-on' : ''}" id="filter-open" aria-label="Filtros" aria-haspopup="dialog">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+    ${n ? `<span class="filter-count">${n}</span>` : ''}
+  </button>`;
+}
+function fillFilterForm() {
+  const form = document.getElementById('filter-form');
+  if (!form) return;
+  const f = state.filters;
+  form.priceMin.value = f.priceMin;
+  form.priceMax.value = f.priceMax;
+  form.offer.checked = Boolean(f.offer);
+  form.stock.checked = Boolean(f.stock);
+  form.destaque.checked = Boolean(f.destaque);
+  const section = form.section;
+  section.innerHTML = `<option value="">Todas</option>${SECTIONS.filter((s) => s.id !== 'ofertas').map((s) => (
+    `<option value="${s.id}"${f.section === s.id ? ' selected' : ''}>${esc(s.title)}</option>`
+  )).join('')}`;
+  document.getElementById('filter-seals').innerHTML = Object.entries(SEAL).map(([id, label]) => (
+    `<label class="filter-pick${f.seal === id ? ' is-on' : ''}"><input type="radio" name="seal" value="${id}"${f.seal === id ? ' checked' : ''} /> ${esc(label)}</label>`
+  )).join('') + `<label class="filter-pick${!f.seal ? ' is-on' : ''}"><input type="radio" name="seal" value=""${!f.seal ? ' checked' : ''} /> Todos</label>`;
+  const tags = catalogTags();
+  document.getElementById('filter-tags').innerHTML = tags.length
+    ? tags.map((tag) => `<label class="filter-pick${f.tag === tag ? ' is-on' : ''}"><input type="radio" name="tag" value="${esc(tag)}"${f.tag === tag ? ' checked' : ''} /> ${esc(tag)}</label>`).join('')
+      + `<label class="filter-pick${!f.tag ? ' is-on' : ''}"><input type="radio" name="tag" value=""${!f.tag ? ' checked' : ''} /> Todas</label>`
+    : '<p class="hint">Nenhuma tag extra nesta banca.</p>';
+}
+function openFilterModal() {
+  fillFilterForm();
+  openLayer('modal-filters');
+}
+function readFilterForm() {
+  const form = document.getElementById('filter-form');
+  const data = new FormData(form);
+  state.filters = {
+    seal: String(data.get('seal') || ''),
+    tag: String(data.get('tag') || ''),
+    section: String(data.get('section') || ''),
+    priceMin: String(form.priceMin.value || '').trim(),
+    priceMax: String(form.priceMax.value || '').trim(),
+    offer: form.offer.checked,
+    stock: form.stock.checked,
+    destaque: form.destaque.checked,
+  };
+  state.seal = state.filters.seal;
+}
+function clearFilters() {
+  state.filters = { seal: '', tag: '', section: '', priceMin: '', priceMax: '', offer: false, stock: false, destaque: false };
+  state.seal = '';
 }
 function isDual(section, p) {
   return p.dualWhere === section.id;
@@ -528,21 +580,18 @@ function metaHTML(p) {
   </button>`;
 }
 function cardHTML(p, ribbon, key) {
-  const editing = Boolean(key && state.editKey === key && state.editDraft);
-  return `<article class="pcard${editing ? ' is-editing' : ''}">${mediaHTML(p, ribbon, key)}${metaHTML(p)}${editing ? itemEditHTML(state.editDraft) : ''}</article>`;
+  return `<article class="pcard" data-card="${esc(key || p.id)}">${mediaHTML(p, ribbon, key)}${metaHTML(p)}</article>`;
 }
 function dualMark() {
   return `<span class="star" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="#E2B43A" stroke="#8C7010" stroke-width="1.2" stroke-linejoin="round" d="m12 2.4 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.2 6.2 20.3l1.1-6.5L2.6 9.2l6.5-.9z"/></svg></span>`;
 }
 function dualHTML(p, ribbon, key) {
-  const editing = Boolean(key && state.editKey === key && state.editDraft);
-  return `<article class="dual${editing ? ' is-editing' : ''}">
+  return `<article class="dual" data-card="${esc(key || p.id)}">
     <div class="dual-copy" data-open="${p.id}" tabindex="0">
       <p class="dual-tag">${dualMark(p)}${esc(p.tag || p.name)}</p>
       <p class="dual-text">${esc(p.editorial || p.blurb)}</p>
     </div>
     <div class="dual-side">${mediaHTML(p, ribbon, key)}${metaHTML(p)}</div>
-    ${editing ? itemEditHTML(state.editDraft) : ''}
   </article>`;
 }
 
@@ -597,13 +646,13 @@ function renderVitrine() {
   const q = queryNorm();
   const results = document.getElementById('results');
   const shelves = document.getElementById('shelves');
-  const pool = PRODUCTS.filter((p) => p.active !== false && sealHit(p));
+  const pool = PRODUCTS.filter((p) => p.active !== false && filterHit(p));
   const matched = !q ? pool : pool.filter((p) => productHit(p, q));
   renderNav();
   paintSealFilters();
-  if ((q || state.seal) && !matched.length) {
+  if ((q || filtersOn()) && !matched.length) {
     results.textContent = '';
-    shelves.innerHTML = `<div class="empty"><p class="empty-title">Nada com esse filtro na banca.</p><p>Tente o nome do produto ou outro selo.</p></div>`;
+    shelves.innerHTML = `<div class="empty"><p class="empty-title">Nada com esse filtro na banca.</p><p>Tente o nome do produto ou outro filtro.</p></div>`;
     if (spy) spy.disconnect();
     return;
   }
@@ -621,7 +670,8 @@ function renderVitrine() {
     const cards = items.map((p) => {
       const ribbon = section.id !== 'ofertas' && isOffer(p);
       const key = `${section.id}:${p.id}`;
-      return isDual(section, p) ? dualHTML(p, ribbon, key) : cardHTML(p, ribbon, key);
+      const card = isDual(section, p) ? dualHTML(p, ribbon, key) : cardHTML(p, ribbon, key);
+      return state.editKey === key && state.editDraft ? `${card}${shopEditHTML(state.editDraft, key)}` : card;
     }).join('');
     return `<section class="shelf" id="${section.id}">
       <div class="section-head"><h2 class="section-title">${esc(section.title)}</h2>${lead}</div>
@@ -730,8 +780,9 @@ function watchOrders() {
 }
 function deliveryList() {
   const list = Array.isArray(state.deliveries) && state.deliveries.length ? state.deliveries : DELIVERIES;
-  return list.map((d) => ({
+  return list.filter((d) => d && String(d.title || '').trim()).map((d) => ({
     ...d,
+    place: 'Na casa do cliente',
     status: d.open ? 'Aberto' : 'Fechado',
     note: d.note || d.day || '',
   }));
@@ -744,12 +795,14 @@ async function loadDeliveries() {
     const res = await fetch(`/feira/api/deliveries?store=${encodeURIComponent(currentStoreSlug())}`, { cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
-    if (Array.isArray(data.deliveries) && data.deliveries.length) state.deliveries = data.deliveries;
+    if (Array.isArray(data.deliveries) && data.deliveries.length) {
+      state.deliveries = data.deliveries.filter((d) => d && String(d.title || '').trim());
+    }
   } catch { /* keep the current routes */ }
 }
 function paintDelivery() {
   const label = document.getElementById('delivery-label');
-  label.textContent = state.delivery ? state.delivery.title : 'Veja se entregamos na sua área';
+  label.textContent = state.delivery ? state.delivery.title : 'Escolha a entrega na sua casa';
 }
 function cartSubtotal() {
   return state.cart.reduce((sum, line) => {
@@ -765,27 +818,102 @@ function feeFor(sub) {
 }
 function shipNote() {
   const d = state.delivery;
-  if (!d) return 'Escolha a opção de entrega do seu bairro antes de reservar.';
-  if (!d.open) return 'Essa rota está fechada.';
+  if (!d) return 'Escolha a entrega na sua casa antes de reservar.';
+  if (!d.open) return 'Essa entrega está fechada.';
   const sub = cartSubtotal();
-  if (sub < d.min) return `Pedido mínimo ${brl.format(d.min)} nesta rota.`;
-  if (feeFor(sub) === 0) return `Frete grátis a partir de ${brl.format(d.freeFrom)} em ${d.place}.`;
-  return `Taxa de entrega ${brl.format(d.fee)}. Combine horário e local no Zap 73 998273001.`;
+  if (sub < d.min) return `Pedido mínimo ${brl.format(d.min)} nesta entrega.`;
+  if (feeFor(sub) === 0) return `Frete grátis a partir de ${brl.format(d.freeFrom)} na entrega em casa.`;
+  return `Taxa de entrega ${brl.format(d.fee)}. Combine o horário no Zap 73 998273001.`;
+}
+function locEditHTML(d) {
+  return `<form class="loc-edit" id="loc-edit-form">
+    <label>Prazo<input data-d="title" value="${esc(d.title || '')}" maxlength="80" required /></label>
+    <label>Dia<input data-d="day" value="${esc(d.day || '')}" maxlength="40" /></label>
+    <label>Taxa<input data-d="fee" type="number" min="0" step="0.01" value="${esc(d.fee ?? 0)}" /></label>
+    <label>Mínimo<input data-d="min" type="number" min="0" step="0.01" value="${esc(d.min ?? 0)}" /></label>
+    <label>Frete grátis a partir de<input data-d="freeFrom" type="number" min="0" step="0.01" value="${esc(d.freeFrom ?? 0)}" /></label>
+    <label>Observação<input data-d="note" value="${esc(d.note || '')}" maxlength="600" /></label>
+    <label class="delivery-open"><input data-d="open" type="checkbox"${d.open ? ' checked' : ''} /> Entrega aberta</label>
+    <input type="hidden" data-d="id" value="${esc(d.id || '')}" />
+    <div class="loc-edit-actions">
+      <button type="button" class="btn-ghost" data-loc-cancel>Cancelar</button>
+      <button type="submit" class="btn-primary">Salvar entrega</button>
+    </div>
+  </form>`;
+}
+function paintLocStaff() {
+  const box = document.getElementById('loc-staff');
+  if (!box) return;
+  if (!canEditShop()) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  box.hidden = false;
+  if (state.editDeliveryId === 'new' && !state.newDeliveryId) state.newDeliveryId = `rota-${Date.now()}`;
+  const editing = state.editDeliveryId === 'new'
+    ? { id: state.newDeliveryId, title: '', day: '', fee: 0, min: 0, freeFrom: 0, note: '', open: true }
+    : deliveryById(state.editDeliveryId);
+  box.innerHTML = `${editing ? locEditHTML(editing) : ''}
+    <button type="button" class="btn-ghost" id="loc-add">Nova entrega</button>
+    <p class="hint" id="loc-status"></p>`;
 }
 function paintLoc() {
   const box = document.getElementById('loc-options');
+  const title = document.getElementById('loc-title');
+  if (title) title.textContent = canEditShop() ? 'Entrega na casa do cliente' : 'Escolha a entrega na sua casa';
   if (!box) return;
+  const staff = canEditShop();
   box.innerHTML = deliveryList().map((d) => `
-    <button type="button" class="loc-card${d.open ? '' : ' is-closed'}" id="card_delivery_${d.id}" data-delivery="${d.id}"${d.open ? '' : ' disabled'}>
-      <div class="loc-top">
-        <span class="loc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="17.5" r="3.5"></circle><circle cx="18.5" cy="17.5" r="3.5"></circle><path d="M5.5 17.5 9 8h5l2.5 9.5M9 8l-1-3H6"></path></svg></span>
-        <span class="loc-title">${esc(d.title)}</span>
-        <span class="loc-status ${d.open ? 'is-open' : 'is-closed'}">${esc(d.status)}</span>
-      </div>
-      <div class="loc-meta">Pedido mínimo ${brl.format(d.min)} · Taxa de entrega: ${brl.format(d.fee)}</div>
-      <div class="loc-label">Locais de entrega</div>
-      <div class="loc-place">${esc(d.place)}<span class="loc-note"> · ${esc(d.note)}</span></div>
-    </button>`).join('');
+    <div class="loc-wrap">
+      <button type="button" class="loc-card${d.open ? '' : ' is-closed'}" id="card_delivery_${d.id}" data-delivery="${d.id}"${d.open ? '' : ' disabled'}>
+        <div class="loc-top">
+          <span class="loc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 4l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></span>
+          <span class="loc-title">${esc(d.title)}</span>
+          <span class="loc-status ${d.open ? 'is-open' : 'is-closed'}">${esc(d.status)}</span>
+        </div>
+        <div class="loc-meta">Pedido mínimo ${brl.format(d.min)} · Taxa de entrega: ${brl.format(d.fee)}</div>
+        <div class="loc-label">Entrega na casa</div>
+        <div class="loc-place">${esc(d.day || 'Na casa do cliente')}${d.note ? `<span class="loc-note"> · ${esc(d.note)}</span>` : ''}</div>
+      </button>
+      ${staff ? `<div class="loc-tools">
+        <button type="button" class="btn-ghost" data-loc-edit="${esc(d.id)}">Editar</button>
+        <button type="button" class="linkish" data-loc-del="${esc(d.id)}">Apagar</button>
+      </div>` : ''}
+    </div>`).join('');
+  paintLocStaff();
+}
+function readLocEdit() {
+  const form = document.getElementById('loc-edit-form');
+  if (!form) return null;
+  const val = (key) => form.querySelector(`[data-d="${key}"]`);
+  return {
+    id: val('id').value,
+    title: val('title').value,
+    day: val('day').value,
+    place: 'Na casa do cliente',
+    fee: val('fee').value,
+    min: val('min').value,
+    freeFrom: val('freeFrom').value,
+    note: val('note').value,
+    open: val('open').checked,
+  };
+}
+async function saveDeliveries(list) {
+  const status = document.getElementById('loc-status');
+  const res = await fetch('/feira/api/deliveries', {
+    method: 'PUT',
+    headers: buyerAuthHeaders(),
+    body: JSON.stringify({ storeId: (state.store && state.store.id) || currentStoreSlug(), deliveries: list }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Não salvou as entregas.');
+  state.deliveries = data.deliveries;
+  state.editDeliveryId = '';
+  state.newDeliveryId = '';
+  paintLoc();
+  paintDelivery();
+  if (status) status.textContent = 'Entregas salvas.';
 }
 function renderDrawer() {
   const list = document.getElementById('drawer-list');
@@ -793,7 +921,7 @@ function renderDrawer() {
   const top = list.scrollTop;
   if (state.confirmed) {
     const c = state.confirmed;
-    list.innerHTML = `<div class="confirm"><p class="dialog-kicker">Pedido</p><h3>#${esc(c.number || '')}</h3><p>${c.n} ${c.n === 1 ? 'item' : 'itens'} para ${esc(c.who)}, ${esc(c.title)}, em ${esc(c.area)}.</p></div>`;
+    list.innerHTML = `<div class="confirm"><p class="dialog-kicker">Pedido</p><h3>#${esc(c.number || '')}</h3><p>${c.n} ${c.n === 1 ? 'item' : 'itens'} para ${esc(c.who)}, ${esc(c.title)}, na casa.</p></div>`;
     foot.innerHTML = `<button type="button" class="btn-primary btn-block" id="see-order">Ver pedido</button>
       <button type="button" class="btn-ghost btn-block" data-close="drawer">Voltar à feira</button>`;
     return;
@@ -1009,7 +1137,7 @@ function openCheckout() {
   const d = state.delivery;
   const sub = cartSubtotal();
   const fee = feeFor(sub);
-  document.getElementById('checkout-route').textContent = `${d.title} · ${d.place}. Produtos ${brl.format(sub)}, frete ${fee === 0 ? 'grátis' : brl.format(fee || 0)}.`;
+  document.getElementById('checkout-route').textContent = `${d.title} · na casa do cliente. Produtos ${brl.format(sub)}, frete ${fee === 0 ? 'grátis' : brl.format(fee || 0)}.`;
   document.getElementById('checkout-form').innerHTML = `${addressFields(blankAddress())}
     <button type="submit" class="btn-primary btn-block" id="checkout-submit">Confirmar pedido</button>`;
   openLayer('modal-checkout');
@@ -1343,7 +1471,7 @@ async function renderOrderDetail(id) {
       <aside class="order-side">
         <h3>Entrega/Retirada</h3>
         <p><strong>${esc(order.delivery.method)}</strong> ${esc(order.delivery.title)}</p>
-        <p>Locais de entrega: <strong>${esc(order.delivery.place)}</strong></p>
+        <p>Entrega: <strong>na casa do cliente</strong></p>
         ${route ? `<p>${esc(route.note).replace(/\n/g, '<br />')}</p>` : ''}
         <p class="order-kicker">Andamento</p>
         ${timelineHTML(order)}
@@ -1399,7 +1527,7 @@ async function submitOrder(form) {
       n,
       who: address.name,
       title: state.delivery.title,
-      area: state.delivery.place,
+      area: 'casa',
       number: data.order.number,
       id: data.order.id,
     };
@@ -1473,7 +1601,7 @@ function applyRepeat(order) {
   paintBadge();
   paintSteppers();
   state.confirmed = null;
-  document.body.classList.remove('is-account');
+  document.body.classList.remove('is-account', 'is-bench');
   document.getElementById('orders-screen').hidden = true;
   renderDrawer();
   if (document.getElementById('drawer').hidden) openLayer('drawer');
@@ -1913,8 +2041,13 @@ async function shrinkAndSaveThumb(file, productId, index) {
     const live = byId(productId);
     if (live) live.thumb = data.thumb;
     renderVitrine();
+    if (state.editKey) restoreEditSpot(state.editKey);
     const bench = document.getElementById('orders-screen');
-    if (bench && !bench.hidden) renderAdmin();
+    if (bench && !bench.hidden) {
+      renderAdmin();
+      const row = document.querySelector(`.bench-row[data-i="${state.benchOpen}"]`);
+      if (row) row.scrollIntoView({ block: 'nearest' });
+    }
     const status = document.getElementById('admin-status');
     if (status) status.textContent = 'Thumbnail leve guardado. Ele aparece só no cartão do produto.';
     const editStatus = document.querySelector('[data-edit-status]');
@@ -2384,18 +2517,9 @@ function normalizeDraft(p) {
 }
 function benchPreview(p) {
   state.previewing = true;
-  const parts = [];
-  if (isOffer(p)) {
-    const offerView = p.dualWhere === 'ofertas' ? dualHTML(p, false) : cardHTML(p, false);
-    parts.push(`<p class="bench-note">Ofertas da semana</p><div class="bench-stage">${offerView}</div>`);
-  }
-  if (p.dualWhere && p.dualWhere !== 'ofertas') {
-    parts.push(`<p class="bench-note">Destaque na categoria</p><div class="bench-stage">${dualHTML(p, isOffer(p))}</div>`);
-  } else {
-    parts.push(`<p class="bench-note">${isOffer(p) ? 'Na categoria, com a faixa Oferta' : 'Na categoria'}</p><div class="bench-stage">${cardHTML(p, isOffer(p))}</div>`);
-  }
+  const html = `<div class="bench-stage">${cardHTML(p, isOffer(p))}</div>`;
   state.previewing = false;
-  return parts.join('');
+  return html;
 }
 function editFieldsHTML(p) {
   const sectionOpts = ADMIN_SECTIONS.map(([id, label]) => (
@@ -2459,24 +2583,38 @@ function editFieldsHTML(p) {
       <label class="photo-pick">Foto do cartão<input type="file" accept="image/*" data-photo="${esc(p.id)}" /></label>
     </div>`;
 }
-function itemEditHTML(p) {
-  return `<div class="item-edit" data-edit-panel>
-    <div class="item-edit-head">
-      <p class="bench-kicker">Editar item</p>
-      <h3>${esc(p.name)}</h3>
+function shopEditHTML(p, key) {
+  return `<div class="bench-row shop-edit item-edit is-open" data-edit-panel data-edit-key="${esc(key)}">
+    <div class="bench-edit">
+      <div class="bench-fields">
+        ${editFieldsHTML(p)}
+        <div class="item-edit-actions">
+          <button type="button" class="btn-ghost" data-edit-close>Fechar</button>
+          <button type="button" class="btn-primary" data-edit-save>Salvar</button>
+        </div>
+        <p class="hint" data-edit-status></p>
+      </div>
+      <div class="bench-preview" data-preview>${benchPreview(p)}</div>
     </div>
-    ${editFieldsHTML(p)}
-    <div class="item-edit-actions">
-      <button type="button" class="btn-ghost" data-edit-close>Fechar</button>
-      <button type="button" class="btn-primary" data-edit-save>Salvar</button>
-    </div>
-    <p class="hint" data-edit-status></p>
   </div>`;
 }
+function itemEditHTML(p) {
+  return shopEditHTML(p, state.editKey);
+}
+function cardAnchor(key) {
+  if (!key) return null;
+  return document.querySelector(`[data-card="${CSS.escape(key)}"]`);
+}
+function restoreEditSpot(key) {
+  const card = cardAnchor(key);
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
 function closeQuickEdit() {
+  const key = state.editKey;
   state.editKey = '';
   state.editDraft = null;
   renderVitrine();
+  restoreEditSpot(key);
 }
 function openQuickEdit(key) {
   if (!canEditShop()) return;
@@ -2491,8 +2629,7 @@ function openQuickEdit(key) {
   state.editKey = key;
   state.editDraft = normalizeDraft({ ...p, seals: [...(p.seals || [])] });
   renderVitrine();
-  const panel = document.querySelector('[data-edit-panel]');
-  if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  restoreEditSpot(key);
 }
 function paintQuickEdit() {
   const p = state.editDraft;
@@ -2503,6 +2640,8 @@ function paintQuickEdit() {
   if (now) now.textContent = formatUnit(p);
   const words = panel.querySelector('[data-words]');
   if (words) words.textContent = `${wordsOf(p.editorial).length}/35`;
+  const preview = panel.querySelector('[data-preview]');
+  if (preview) preview.innerHTML = benchPreview(p);
 }
 async function saveQuickEdit() {
   const p = state.editDraft;
@@ -2525,30 +2664,39 @@ async function saveQuickEdit() {
     const data = await res.json();
     applyCatalog(Array.isArray(data.products) ? data.products : products);
     persistCart();
+    const key = state.editKey;
     state.editKey = '';
     state.editDraft = null;
     renderVitrine();
     paintBadge();
+    restoreEditSpot(key);
     toast('Item atualizado.');
   } catch {
     if (status) status.textContent = 'Sem conexão com a banca.';
   }
 }
+function benchLine(p, i) {
+  const picture = p.thumb ? `<img alt="" src="${esc(p.thumb)}" />` : artwork(p);
+  return `<button type="button" class="bench-line" data-bench-open="${i}">
+    <span class="bench-line-art">${isOffer(p) ? '<span class="offer-flag">Oferta</span>' : ''}${picture}</span>
+    <span class="bench-line-name">${esc(p.name || 'Sem nome')}</span>
+    <span class="bench-line-price">${brl.format(Number(p.price) || 0)}</span>
+    <span class="bench-line-unit">${esc(formatUnit(p))}</span>
+    <span class="bench-line-stock">${stockLabel(Number(p.stock) || 0)}</span>
+    <span class="bench-line-state">${p.active === false ? 'Fora' : 'À venda'}</span>
+  </button>`;
+}
 function benchRow(p, i) {
-  return `<article class="bench-row" data-i="${i}">
-    <div class="bench-fields">
-      <header class="bench-head">
-        <div>
-          <p class="bench-kicker">Item da banca</p>
-          <h3>${esc(p.name || 'Sem nome')}</h3>
-        </div>
-        <p class="bench-now">${brl.format(Number(p.price) || 0)} · ${esc(formatUnit(p))}</p>
-      </header>
-      ${editFieldsHTML(p)}
-      <p class="hint">Geleia: unidade e 200 g. Esponja: unidade e sem peso. Banana: por peso, 1 kg.</p>
-      <button type="button" class="linkish" data-admin-remove="${i}">Remover este item</button>
-    </div>
-    <div class="bench-preview" data-preview>${benchPreview(p)}</div>
+  const open = state.benchOpen === i;
+  return `<article class="bench-row${open ? ' is-open' : ''}" data-i="${i}">
+    ${benchLine(p, i)}
+    ${open ? `<div class="bench-edit">
+      <div class="bench-fields">
+        ${editFieldsHTML(p)}
+        <button type="button" class="linkish" data-admin-remove="${i}">Remover este item</button>
+      </div>
+      <div class="bench-preview" data-preview>${benchPreview(p)}</div>
+    </div>` : ''}
   </article>`;
 }
 function paintBenchPreview(index) {
@@ -2558,39 +2706,12 @@ function paintBenchPreview(index) {
   p.unit = formatUnit(p);
   const preview = row.querySelector('[data-preview]');
   if (preview) preview.innerHTML = benchPreview(p);
+  const line = row.querySelector('.bench-line');
+  if (line) line.outerHTML = benchLine(p, index);
   const now = row.querySelector('[data-unit-now]');
   if (now) now.textContent = formatUnit(p);
   const words = row.querySelector('[data-words]');
   if (words) words.textContent = `${wordsOf(p.editorial).length}/35`;
-}
-function deliveryEditorRows() {
-  return deliveryList().map((d, i) => `<fieldset class="delivery-edit" data-delivery-row="${i}">
-      <label>Dia ou prazo<input data-d="title" value="${esc(d.title || '')}" maxlength="80" required /></label>
-      <label>Dia<input data-d="day" value="${esc(d.day || '')}" maxlength="40" /></label>
-      <label>Bairros<input data-d="place" value="${esc(d.place || '')}" maxlength="180" required /></label>
-      <label>Taxa<input data-d="fee" type="number" min="0" step="0.01" value="${esc(d.fee ?? 0)}" /></label>
-      <label>Mínimo<input data-d="min" type="number" min="0" step="0.01" value="${esc(d.min ?? 0)}" /></label>
-      <label>Frete grátis a partir de<input data-d="freeFrom" type="number" min="0" step="0.01" value="${esc(d.freeFrom ?? 0)}" /></label>
-      <label>Observação<input data-d="note" value="${esc(d.note || '')}" maxlength="600" /></label>
-      <label class="delivery-open"><input data-d="open" type="checkbox"${d.open ? ' checked' : ''} /> Rota aberta</label>
-      <input type="hidden" data-d="id" value="${esc(d.id || '')}" />
-    </fieldset>`).join('');
-}
-function readDeliveryEditor() {
-  return [...document.querySelectorAll('[data-delivery-row]')].map((row) => {
-    const val = (key) => row.querySelector(`[data-d="${key}"]`);
-    return {
-      id: val('id').value,
-      title: val('title').value,
-      day: val('day').value,
-      place: val('place').value,
-      fee: val('fee').value,
-      min: val('min').value,
-      freeFrom: val('freeFrom').value,
-      note: val('note').value,
-      open: val('open').checked,
-    };
-  });
 }
 function renderAdmin() {
   const pix = state.pix || {};
@@ -2601,38 +2722,33 @@ function renderAdmin() {
     <div class="bench-bar">
       <div>
         <h2 class="order-total">Produtos</h2>
-        <p>O cartão ao lado é o que a pessoa vê na banca. A foto vira um thumbnail leve.</p>
+        <p>Cada item fica numa linha. Abra para editar e ver o cartão ao lado.</p>
       </div>
       <button type="button" class="btn-ghost" id="admin-add">Novo item</button>
       <button type="button" class="btn-primary" id="admin-save">Salvar banca</button>
     </div>
     <p id="admin-status" class="hint"></p>
-    <form id="store-profile" class="admin-pix">
-      <h3>A loja</h3>
-      <label>Nome<input name="name" value="${esc(store.name || '')}" maxlength="80" required /></label>
-      <label>Cidade<input name="city" value="${esc(store.city || '')}" maxlength="80" required /></label>
-      <label>Telefone<input name="phone" value="${esc(store.phone || '')}" maxlength="30" /></label>
-      <label>WhatsApp, só números<input name="whatsapp" value="${esc(store.whatsapp || '')}" maxlength="20" /></label>
-      <button type="submit" class="btn-primary">Salvar loja</button>
-    </form>
-    <form id="store-deliveries" class="admin-pix">
-      <h3>Entrega</h3>
-      <p class="hint">Bairros, taxa e dia de cada rota desta loja.</p>
-      <div id="delivery-rows">${deliveryEditorRows()}</div>
-      <button type="button" class="btn-ghost" id="delivery-add">Nova rota</button>
-      <button type="submit" class="btn-primary">Salvar entregas</button>
-    </form>
-    <form id="admin-pix" class="admin-pix">
-      <h3>Pix da banca</h3>
-      <label>Nome da conta<input name="name" value="${esc(pix.name || '')}" maxlength="80" /></label>
-      <label>Chave Pix<input name="key" value="${esc(pix.key || '')}" maxlength="120" /></label>
-      <label>Tipo
-        <select name="type">
-          ${['e-mail', 'telefone', 'CPF', 'aleatória'].map((type) => `<option${(pix.type || 'e-mail') === type ? ' selected' : ''}>${type}</option>`).join('')}
-        </select>
-      </label>
-      <button type="submit" class="btn-primary">Salvar Pix</button>
-    </form>
+    <div class="bench-settings">
+      <form id="store-profile" class="admin-pix">
+        <h3>A loja</h3>
+        <label>Nome<input name="name" value="${esc(store.name || '')}" maxlength="80" required /></label>
+        <label>Cidade<input name="city" value="${esc(store.city || '')}" maxlength="80" required /></label>
+        <label>Telefone<input name="phone" value="${esc(store.phone || '')}" maxlength="30" /></label>
+        <label>WhatsApp, só números<input name="whatsapp" value="${esc(store.whatsapp || '')}" maxlength="20" /></label>
+        <button type="submit" class="btn-primary">Salvar loja</button>
+      </form>
+      <form id="admin-pix" class="admin-pix">
+        <h3>Pix da banca</h3>
+        <label>Nome da conta<input name="name" value="${esc(pix.name || '')}" maxlength="80" /></label>
+        <label>Chave Pix<input name="key" value="${esc(pix.key || '')}" maxlength="120" /></label>
+        <label>Tipo
+          <select name="type">
+            ${['e-mail', 'telefone', 'CPF', 'aleatória'].map((type) => `<option${(pix.type || 'e-mail') === type ? ' selected' : ''}>${type}</option>`).join('')}
+          </select>
+        </label>
+        <button type="submit" class="btn-primary">Salvar Pix</button>
+      </form>
+    </div>
     <div class="bench-list">${(adminDraft || []).map(benchRow).join('')}</div>
   </div>`;
   window.scrollTo(0, y);
@@ -2788,9 +2904,17 @@ async function boot() {
   });
   document.getElementById('search-form').addEventListener('submit', (e) => e.preventDefault());
   document.getElementById('seal-filters').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-seal]');
-    if (!btn) return;
-    state.seal = btn.dataset.seal || '';
+    if (e.target.closest('#filter-open')) openFilterModal();
+  });
+  document.getElementById('filter-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    readFilterForm();
+    closeLayer('modal-filters');
+    renderVitrine();
+  });
+  document.getElementById('filter-clear').addEventListener('click', () => {
+    clearFilters();
+    fillFilterForm();
     renderVitrine();
   });
   document.getElementById('order-watch').addEventListener('click', async () => {
@@ -2843,8 +2967,7 @@ async function boot() {
     patchItem(state.editDraft, field, e.target);
     if (field === 'destaque' || field === 'offer' || field === 'section' || field === 'sale') {
       renderVitrine();
-      const next = document.querySelector('[data-edit-panel]');
-      if (next) next.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      restoreEditSpot(state.editKey);
     } else paintQuickEdit();
   });
   vitrine.addEventListener('click', (e) => {
@@ -2900,6 +3023,21 @@ async function boot() {
   document.getElementById('delivery-btn').addEventListener('click', () => {
     paintLoc();
     openLayer('modal-cep');
+  });
+  document.getElementById('modal-cep').addEventListener('submit', async (e) => {
+    if (e.target.id !== 'loc-edit-form') return;
+    e.preventDefault();
+    const next = readLocEdit();
+    if (!next || !String(next.title || '').trim()) {
+      toast('Dê um prazo para esta entrega.');
+      return;
+    }
+    const list = deliveryList().filter((d) => d.id !== next.id).concat([next]);
+    try {
+      await saveDeliveries(list);
+    } catch (err) {
+      toast(err.message || 'Não salvou a entrega.');
+    }
   });
   document.getElementById('cart-btn').addEventListener('click', () => {
     state.confirmed = null;
@@ -3209,34 +3347,7 @@ async function boot() {
     };
     reader.readAsDataURL(file);
   });
-  document.getElementById('orders-screen').addEventListener('click', (e) => {
-    if (e.target.closest('#delivery-add')) {
-      const box = document.getElementById('delivery-rows');
-      if (!box) return;
-      state.deliveries = readDeliveryEditor().concat([{ id: `rota-${Date.now()}`, title: '', day: '', place: '', fee: 0, min: 0, freeFrom: 0, note: '', open: true }]);
-      box.innerHTML = deliveryEditorRows();
-    }
-  });
   document.getElementById('orders-screen').addEventListener('submit', async (e) => {
-    if (e.target.id === 'store-deliveries') {
-      e.preventDefault();
-      const status = document.getElementById('admin-status');
-      try {
-        const res = await fetch('/feira/api/deliveries', {
-          method: 'PUT',
-          headers: buyerAuthHeaders(),
-          body: JSON.stringify({ storeId: (state.store && state.store.id) || 'raiz', deliveries: readDeliveryEditor() }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Não salvou as entregas.');
-        state.deliveries = data.deliveries;
-        paintLoc();
-        if (status) status.textContent = 'Entregas salvas.';
-      } catch (err) {
-        if (status) status.textContent = err.message || 'Não salvou as entregas.';
-      }
-      return;
-    }
     if (e.target.id === 'store-profile') {
       e.preventDefault();
       const data = new FormData(e.target);
@@ -3333,7 +3444,17 @@ async function boot() {
     } else paintBenchPreview(index);
   });
   document.getElementById('orders-screen').addEventListener('click', (e) => {
+    const benchOpen = e.target.closest('[data-bench-open]');
+    if (benchOpen) {
+      const index = Number(benchOpen.dataset.benchOpen);
+      state.benchOpen = state.benchOpen === index ? -1 : index;
+      renderAdmin();
+      const row = document.querySelector(`.bench-row[data-i="${state.benchOpen}"]`);
+      if (row) row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
     if (e.target.closest('#admin-add')) {
+      state.benchOpen = 0;
       adminDraft.unshift(normalizeDraft({
         id: `item-${Date.now()}`,
         name: 'Novo item',
@@ -3433,6 +3554,34 @@ async function boot() {
       closeLayer('drawer');
       const ofertas = document.getElementById('ofertas');
       if (ofertas) ofertas.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const locEdit = e.target.closest('[data-loc-edit]');
+    if (locEdit) {
+      state.editDeliveryId = locEdit.dataset.locEdit;
+      paintLoc();
+      return;
+    }
+    const locDel = e.target.closest('[data-loc-del]');
+    if (locDel) {
+      const id = locDel.dataset.locDel;
+      const list = deliveryList().filter((d) => d.id !== id);
+      if (!list.length) {
+        toast('Deixe ao menos uma entrega na casa.');
+        return;
+      }
+      saveDeliveries(list).catch((err) => toast(err.message || 'Não apagou a entrega.'));
+      return;
+    }
+    if (e.target.closest('#loc-add')) {
+      state.editDeliveryId = 'new';
+      paintLoc();
+      return;
+    }
+    if (e.target.closest('[data-loc-cancel]')) {
+      state.editDeliveryId = '';
+      state.newDeliveryId = '';
+      paintLoc();
       return;
     }
     const pick = e.target.closest('[data-delivery]');

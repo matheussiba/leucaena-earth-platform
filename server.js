@@ -1123,9 +1123,7 @@ app.put('/feira/api/catalog', (req, res) => {
 const feiraBuyerTokens = new Map();
 const FEIRA_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const FEIRA_ROUTE_DEFAULTS = [
-  { id: '3407', open: true, min: 100, fee: 6, freeFrom: 160, title: 'Entrega em até 1 dia corrido', day: 'Segunda a sexta', place: 'Porto Seguro - BA', note: 'Delivery de segunda a sexta.' },
-  { id: '2458', open: false, min: 50, fee: 6, freeFrom: 0, title: 'Entrega qui 24', day: 'Quinta-feira', place: 'Porto Seguro - BA', note: 'Orla Norte, Mundaí, Paraíso dos Pataxós, Centro e Outeiros.' },
-  { id: '3546', open: false, min: 70, fee: 10, freeFrom: 0, title: 'Entrega qui 24', day: 'Quinta-feira', place: 'Porto Seguro - BA', note: 'Bairros de Porto Seguro.' },
+  { id: 'casa', open: true, min: 0, fee: 0, freeFrom: 0, title: 'Entrega na casa', day: '', place: 'Na casa do cliente', note: 'A entrega é feita na casa do cliente.' },
 ];
 
 function feiraClip(value, max) {
@@ -1354,8 +1352,8 @@ function feiraSanitizeDeliveries(list) {
   for (const raw of list) {
     if (!raw || typeof raw !== 'object') continue;
     const title = feiraClip(raw.title, 80);
-    const place = feiraClip(raw.place, 180);
-    if (!title || !place) continue;
+    const place = 'Na casa do cliente';
+    if (!title) continue;
     let id = feiraClip(raw.id, 40).replace(/[^a-zA-Z0-9_-]/g, '');
     if (!id) id = feiraSlug(title) || `rota-${out.length + 1}`;
     if (seen.has(id)) continue;
@@ -1539,7 +1537,7 @@ app.post('/feira/api/orders', (req, res) => {
   const store = feiraStoreRecord(feiraClip(body.storeId, 40) || 'raiz');
   if (!store) return res.status(400).json({ error: 'Loja não encontrada.' });
   const route = feiraDeliveriesOf(store.id).find((entry) => entry.id === String(body.deliveryId || ''));
-  if (!route || !route.open) return res.status(400).json({ error: 'Escolha uma entrega aberta.' });
+  if (!route || !route.open) return res.status(400).json({ error: 'Escolha uma entrega aberta para a sua casa.' });
   const items = feiraOrderItems(body.items, store.id);
   if (!items) return res.status(400).json({ error: 'O carrinho está vazio.' });
   const address = feiraAddress(body.address);
@@ -2113,7 +2111,7 @@ app.put('/feira/api/deliveries', (req, res) => {
     return res.status(403).json({ error: 'Só quem cuida desta loja altera a entrega.' });
   }
   const deliveries = feiraSanitizeDeliveries(req.body && req.body.deliveries);
-  if (!deliveries) return res.status(400).json({ error: 'Cadastre ao menos um bairro com taxa e dia.' });
+  if (!deliveries) return res.status(400).json({ error: 'Cadastre ao menos uma entrega na casa, com prazo e taxa.' });
   if (storeId === 'raiz') feiraWriteKey('deliveries-raiz', deliveries);
   else {
     const stores = feiraStores();
