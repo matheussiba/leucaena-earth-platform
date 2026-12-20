@@ -325,6 +325,7 @@ const state = {
   editDeliveryId: '',
   newDeliveryId: '',
   benchOpen: -1,
+  settingsOpen: '',
   cart: [],
   user: null,
   delivery: null,
@@ -336,6 +337,7 @@ const state = {
   triageStep: 'separar',
   triageOrders: [],
   harvest: {},
+  pickCat: '',
   store: null,
   labPeople: [],
   labGreens: 11,
@@ -690,6 +692,7 @@ function renderVitrine() {
     });
   }
   bindSpy();
+  syncBenchHeights(shelves);
 }
 
 function paintSteppers() {
@@ -1712,52 +1715,130 @@ function triageBar(step) {
 function openHarvestOrders() {
   return (state.triageOrders || []).filter((order) => order.stage !== 'entregue');
 }
-function renderSeparar() {
-  const orders = openHarvestOrders();
-  if (!orders.length) return '<p class="orders-empty">Nenhuma encomenda para separar.</p>';
+function pickSection(id) {
+  const product = byId(id);
+  return (product && product.section) || '';
+}
+function pickTone(have, qty) {
+  if (have >= qty && qty > 0) return 'is-full';
+  if (have > 0) return 'is-partial';
+  return 'is-none';
+}
+function pickHave(row) {
+  const el = row && row.querySelector('[data-have]');
+  if (!el) return 0;
+  return Math.max(0, Math.round(Number(el.dataset.haveValue || el.textContent) || 0));
+}
+function pickLineClass(on, have, qty) {
+  return `pick-line${on ? ` is-on ${pickTone(have, qty)}` : ''}`;
+}
+function harvestRows() {
   const compiled = new Map();
-  orders.forEach((order) => {
+  openHarvestOrders().forEach((order) => {
     order.items.forEach((item) => {
-      const row = compiled.get(item.id) || { id: item.id, name: item.name, unit: item.unit, qty: 0, people: [] };
+      const row = compiled.get(item.id) || { id: item.id, name: item.name, unit: item.unit, qty: 0, people: [], section: pickSection(item.id) };
       row.qty += Number(item.qty) || 0;
       const who = (order.address && order.address.name) || order.number;
       if (!row.people.includes(who)) row.people.push(who);
       compiled.set(item.id, row);
     });
   });
-  const rows = [...compiled.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+  return [...compiled.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+}
+function syncHarvestFromDom() {
+  document.querySelectorAll('[data-pick-row]').forEach((row) => {
+    const id = row.dataset.pickRow;
+    const box = row.querySelector('[data-pick]');
+    state.harvest[id] = { on: Boolean(box && box.checked), have: pickHave(row) };
+  });
+}
+function paintPickRow(row) {
+  if (!row) return;
+  const haveEl = row.querySelector('[data-have]');
+  const short = row.querySelector('[data-short]');
+  const box = row.querySelector('[data-pick]');
+  const dec = row.querySelector('[data-have-dec]');
+  const inc = row.querySelector('[data-have-inc]');
+  if (!haveEl) return;
+  const max = Number(haveEl.dataset.max) || 0;
+  const have = Math.max(0, Math.min(max, pickHave(row)));
+  haveEl.dataset.haveValue = String(have);
+  haveEl.textContent = String(have);
+  if (short) short.textContent = have < max ? `Falta ${max - have}` : '';
+  if (dec) dec.disabled = have <= 0;
+  if (inc) inc.disabled = have >= max;
+  const on = Boolean(box && box.checked);
+  row.className = pickLineClass(on, have, max);
+}
+function renderSeparar() {
+  const orders = openHarvestOrders();
+  if (!orders.length) return '<p class="orders-empty">Nenhuma encomenda para separar.</p>';
+  const rows = harvestRows();
+  const cats = ADMIN_SECTIONS.filter(([id]) => rows.some((row) => row.section === id));
+  if (state.pickCat && !cats.some(([id]) => id === state.pickCat)) state.pickCat = '';
+  const visible = state.pickCat ? rows.filter((row) => row.section === state.pickCat) : rows;
   const pending = orders.filter((order) => order.stage === 'separar');
   const ready = pending.length > 0 && pending.every(stageReady);
-  const list = rows.map((row) => {
+  const filters = `<div class="pick-cats" role="toolbar" aria-label="Filtrar por categoria">
+      <button type="button" class="pick-cat${!state.pickCat ? ' is-on' : ''}" data-pick-cat="">Todas</button>
+      ${cats.map(([id, label]) => `<button type="button" class="pick-cat${state.pickCat === id ? ' is-on' : ''}" data-pick-cat="${id}">${esc(label)}</button>`).join('')}
+    </div>`;
+  const list = visible.map((row) => {
     const saved = state.harvest[row.id];
     const on = Boolean(saved && saved.on);
     const have = saved ? Math.max(0, Math.min(row.qty, Number(saved.have) || 0)) : row.qty;
     const gap = row.qty - have;
-    return `<li class="pick-line${on ? ' is-on' : ''}" data-pick-row="${esc(row.id)}">
+    return `<li class="${pickLineClass(on, have, row.qty)}" data-pick-row="${esc(row.id)}">
       <label class="pick-row">
         <input type="checkbox" data-pick="${esc(row.id)}"${on ? ' checked' : ''} />
         <span>
           <strong>${esc(row.qty)} × ${esc(row.name)}</strong>
           <em>${esc(row.unit)} · ${row.people.length} ${row.people.length === 1 ? 'cesta' : 'cestas'}</em>
-          <small>${esc(row.people.join(', '))}</small>
+          <small class="pick-people">${esc(row.people.join(', '))}</small>
         </span>
       </label>
-      <label class="pick-have">Tenho
-        <input type="number" data-have="${esc(row.id)}" min="0" max="${row.qty}" value="${have}" inputmode="numeric" />
+      <div class="pick-have">
+        <span>Tenho</span>
+        <div class="pick-step">
+          <button type="button" class="pick-nudge" data-have-dec="${esc(row.id)}" aria-label="Diminuir ${esc(row.name)}"${have <= 0 ? ' disabled' : ''}>−</button>
+          <span data-have="${esc(row.id)}" data-max="${row.qty}" data-have-value="${have}">${have}</span>
+          <button type="button" class="pick-nudge" data-have-inc="${esc(row.id)}" aria-label="Aumentar ${esc(row.name)}"${have >= row.qty ? ' disabled' : ''}>+</button>
+        </div>
         <em data-short>${gap > 0 ? `Falta ${gap}` : ''}</em>
-      </label>
+      </div>
     </li>`;
   }).join('');
   const note = pending.length
-    ? 'Marque o item quando a contagem estiver certa. Ele fica cinza. O botão só segue com todos os itens das cestas que ainda estão nesta etapa. A lista continua aqui depois, para você ajustar se chegar mais produto.'
+    ? 'Marque o item quando a contagem estiver certa. Igual ao pedido fica verde, menos do que o pedido fica amarelo e zero fica vermelho. O botão só segue com todos os itens das cestas que ainda estão nesta etapa.'
     : 'As cestas já seguiram. A contagem fica nesta aba: se chegar mais muda, é aqui que a quantidade em mãos aumenta.';
-  return `<div class="lab-actions">
+  return `${filters}
+    <div class="lab-actions">
       <button type="button" class="btn-ghost" data-pick-all>Selecionar todos</button>
       <button type="button" class="btn-ghost" data-pick-none>Apagar todos</button>
     </div>
-    <ul class="pick-list">${list}</ul>
+    ${visible.length ? `<ul class="pick-list">${list}</ul>` : '<p class="orders-empty">Nenhum item desta categoria nas encomendas.</p>'}
     <button type="button" class="btn-primary" data-advance-ready ${ready ? '' : 'disabled'}>Tudo OK — seguir para A entregar</button>
     <p class="repeat-note">${note}</p>`;
+}
+function paintTriage() {
+  const main = document.getElementById('orders-main');
+  const step = state.triageStep || 'separar';
+  const orders = triageOrders(step);
+  const intro = {
+    separar: 'Some o que as encomendas pedem e anote quantos você tem em mãos. A diferença fica para distribuir nas cestas.',
+    entregar: 'Cestas de cada cliente, por cidade. Separado fica riscado. O que faltou fica cinza, e a quantidade não passa do que está em mãos.',
+    entrega: 'Monte a rota, marque quem já recebeu e arquive os pedidos terminados. Arquivar guarda o registro.',
+  }[step];
+  let body = '';
+  if (step === 'separar') body = renderSeparar();
+  else if (step === 'entregar') body = renderEntregar(orders);
+  else body = renderEntrega(orders, (state.triageOrders || []).filter((order) => order.stage === 'entregue'));
+  main.innerHTML = `<div class="orders-card"><div class="order-block triage">
+      ${triageBar(step)}
+      <h2 class="order-total">${esc(TRIAGE_STEPS.find(([id]) => id === step)[1])}</h2>
+      <p>${intro}</p>
+      ${body}
+    </div></div>`;
 }
 function lineFace(item) {
   const split = itemSplit(item);
@@ -1921,14 +2002,7 @@ function refreshBasket(orderId) {
   if (order && article) article.innerHTML = basketInner(order);
 }
 function paintShort(row) {
-  if (!row) return;
-  const have = row.querySelector('[data-have]');
-  const short = row.querySelector('[data-short]');
-  if (!have || !short) return;
-  const max = Number(have.max) || 0;
-  const value = Math.max(0, Math.min(max, Math.round(Number(have.value) || 0)));
-  if (Number(have.value) !== value) have.value = String(value);
-  short.textContent = value < max ? `Falta ${max - value}` : '';
+  paintPickRow(row);
 }
 function refreshSepararButton() {
   const button = document.querySelector('[data-advance-ready]');
@@ -1938,19 +2012,30 @@ function refreshSepararButton() {
     button.disabled = true;
     return;
   }
-  const on = new Set([...document.querySelectorAll('[data-pick]:checked')].map((el) => el.dataset.pick));
-  button.disabled = !pending.every((order) => order.items.every((item) => on.has(item.id)));
+  button.disabled = !pending.every((order) => order.items.every((item) => state.harvest[item.id] && state.harvest[item.id].on));
 }
 const stockTimers = new Map();
-function scheduleStock(input) {
-  const id = input.dataset.have;
-  const row = input.closest('[data-pick-row]');
-  const on = Boolean(row && row.querySelector('[data-pick]') && row.querySelector('[data-pick]').checked);
-  const have = Number(input.value) || 0;
+function scheduleStock(row) {
+  if (!row) return;
+  const id = row.dataset.pickRow;
+  const on = Boolean(row.querySelector('[data-pick]') && row.querySelector('[data-pick]').checked);
+  const have = pickHave(row);
+  state.harvest[id] = { on, have };
   window.clearTimeout(stockTimers.get(id));
   stockTimers.set(id, window.setTimeout(() => {
     triagePost({ op: 'stock', productId: id, on, have }).catch((err) => toast(err.message || 'Não atualizou.'));
   }, 280));
+}
+function nudgeHave(row, delta) {
+  if (!row) return;
+  const haveEl = row.querySelector('[data-have]');
+  if (!haveEl) return;
+  const max = Number(haveEl.dataset.max) || 0;
+  const next = Math.max(0, Math.min(max, pickHave(row) + delta));
+  haveEl.dataset.haveValue = String(next);
+  haveEl.textContent = String(next);
+  paintPickRow(row);
+  scheduleStock(row);
 }
 function askTriage(title, text) {
   const modal = document.getElementById('triage-confirm');
@@ -1980,14 +2065,10 @@ function askTriage(title, text) {
   });
 }
 function applyPickAll(on) {
-  document.querySelectorAll('[data-pick-row]').forEach((row) => {
-    row.classList.toggle('is-on', on);
-    const box = row.querySelector('[data-pick]');
-    const have = row.querySelector('[data-have]');
-    if (box) box.checked = on;
-    if (have) have.value = on ? have.max : '0';
-    paintShort(row);
+  harvestRows().forEach((row) => {
+    state.harvest[row.id] = { on, have: on ? row.qty : 0 };
   });
+  paintTriage();
   refreshSepararButton();
   triagePost({ op: 'stock-all', on }).catch((err) => toast(err.message || 'Não atualizou.'));
 }
@@ -2135,22 +2216,7 @@ async function renderTriage() {
     if (!res.ok) throw new Error(data.error || 'Não foi possível abrir a triagem.');
     state.triageOrders = data.orders || [];
     state.harvest = data.harvest && typeof data.harvest === 'object' ? data.harvest : {};
-    const orders = triageOrders(step);
-    const intro = {
-      separar: 'Some o que as encomendas pedem e anote quantos você tem em mãos. A diferença fica para distribuir nas cestas.',
-      entregar: 'Cestas de cada cliente, por cidade. Separado fica riscado. O que faltou fica cinza, e a quantidade não passa do que está em mãos.',
-      entrega: 'Monte a rota, marque quem já recebeu e arquive os pedidos terminados. Arquivar guarda o registro.',
-    }[step];
-    let body = '';
-    if (step === 'separar') body = renderSeparar();
-    else if (step === 'entregar') body = renderEntregar(orders);
-    else body = renderEntrega(orders, (state.triageOrders || []).filter((order) => order.stage === 'entregue'));
-    main.innerHTML = `<div class="orders-card"><div class="order-block triage">
-      ${triageBar(step)}
-      <h2 class="order-total">${esc(TRIAGE_STEPS.find(([id]) => id === step)[1])}</h2>
-      <p>${intro}</p>
-      ${body}
-    </div></div>`;
+    paintTriage();
   } catch (err) {
     main.innerHTML = `<div class="orders-card"><p class="orders-empty">${esc(err.message || 'Sem conexão com a banca.')}</p></div>`;
   }
@@ -2517,9 +2583,62 @@ function normalizeDraft(p) {
 }
 function benchPreview(p) {
   state.previewing = true;
-  const html = `<div class="bench-stage">${cardHTML(p, isOffer(p))}</div>`;
+  const html = `<div class="dual-side">${mediaHTML(p, isOffer(p))}${metaHTML(p)}</div>`;
   state.previewing = false;
   return html;
+}
+function shopWrapWidth() {
+  const probe = document.createElement('div');
+  probe.className = 'wrap';
+  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;';
+  document.body.appendChild(probe);
+  const width = probe.getBoundingClientRect().width;
+  probe.remove();
+  return width;
+}
+function dualSideBox() {
+  const sample = (PRODUCTS || []).find((p) => p.dualWhere) || (PRODUCTS || [])[0];
+  if (!sample) return null;
+  const host = document.createElement('div');
+  host.style.cssText = `position:absolute;left:-9999px;top:0;width:${shopWrapWidth()}px;`;
+  state.previewing = true;
+  host.innerHTML = `<div class="grid">${dualHTML(sample, false)}</div>`;
+  state.previewing = false;
+  document.body.appendChild(host);
+  const side = host.querySelector('.dual-side');
+  const box = side ? side.getBoundingClientRect() : null;
+  host.remove();
+  return box;
+}
+function applyDualSideSize(root) {
+  const box = dualSideBox();
+  const bench = document.querySelector('.bench');
+  if (!box || !bench) return;
+  const width = `${Math.round(box.width)}px`;
+  bench.style.setProperty('--dual-side-w', width);
+  (root || document).querySelectorAll('.bench-line, .bench-preview').forEach((el) => {
+    el.style.width = width;
+  });
+}
+function syncBenchHeights(root) {
+  const scope = root || document;
+  const stacked = window.matchMedia('(max-width: 900px)').matches;
+  scope.querySelectorAll('.bench-edit').forEach((box) => {
+    const preview = box.querySelector('.bench-preview');
+    const fields = box.querySelector('.bench-fields');
+    if (!preview || !fields) return;
+    fields.style.height = '';
+    const origin = box.closest('.item-edit');
+    const card = origin && origin.previousElementSibling;
+    const live = card && card.querySelector('.dual-side, .pcard');
+    const line = box.closest('.bench-row') && box.closest('.bench-row').querySelector('.bench-line .dual-side');
+    if (live) preview.style.width = `${Math.round(live.getBoundingClientRect().width)}px`;
+    else if (line) preview.style.width = `${Math.round(line.getBoundingClientRect().width)}px`;
+    else preview.style.width = '';
+    if (stacked) return;
+    const side = preview.querySelector('.dual-side') || preview;
+    fields.style.height = `${Math.round(side.getBoundingClientRect().height)}px`;
+  });
 }
 function editFieldsHTML(p) {
   const sectionOpts = ADMIN_SECTIONS.map(([id, label]) => (
@@ -2642,6 +2761,7 @@ function paintQuickEdit() {
   if (words) words.textContent = `${wordsOf(p.editorial).length}/35`;
   const preview = panel.querySelector('[data-preview]');
   if (preview) preview.innerHTML = benchPreview(p);
+  syncBenchHeights(panel);
 }
 async function saveQuickEdit() {
   const p = state.editDraft;
@@ -2676,15 +2796,12 @@ async function saveQuickEdit() {
   }
 }
 function benchLine(p, i) {
-  const picture = p.thumb ? `<img alt="" src="${esc(p.thumb)}" />` : artwork(p);
-  return `<button type="button" class="bench-line" data-bench-open="${i}">
-    <span class="bench-line-art">${isOffer(p) ? '<span class="offer-flag">Oferta</span>' : ''}${picture}</span>
-    <span class="bench-line-name">${esc(p.name || 'Sem nome')}</span>
-    <span class="bench-line-price">${brl.format(Number(p.price) || 0)}</span>
-    <span class="bench-line-unit">${esc(formatUnit(p))}</span>
-    <span class="bench-line-stock">${stockLabel(Number(p.stock) || 0)}</span>
-    <span class="bench-line-state">${p.active === false ? 'Fora' : 'À venda'}</span>
-  </button>`;
+  state.previewing = true;
+  const html = `<div class="bench-line" data-bench-open="${i}" role="button" tabindex="0" aria-expanded="${state.benchOpen === i ? 'true' : 'false'}" aria-label="Editar ${esc(p.name || 'item')}">
+    <div class="dual-side">${mediaHTML(p, isOffer(p))}${metaHTML(p)}</div>
+  </div>`;
+  state.previewing = false;
+  return html;
 }
 function benchRow(p, i) {
   const open = state.benchOpen === i;
@@ -2712,6 +2829,8 @@ function paintBenchPreview(index) {
   if (now) now.textContent = formatUnit(p);
   const words = row.querySelector('[data-words]');
   if (words) words.textContent = `${wordsOf(p.editorial).length}/35`;
+  applyDualSideSize(row);
+  syncBenchHeights(row);
 }
 function renderAdmin() {
   const pix = state.pix || {};
@@ -2722,36 +2841,50 @@ function renderAdmin() {
     <div class="bench-bar">
       <div>
         <h2 class="order-total">Produtos</h2>
-        <p>Cada item fica numa linha. Abra para editar e ver o cartão ao lado.</p>
+        <p>Cada item aparece no cartão da vitrine. Abra para editar e ver a prévia ao lado.</p>
       </div>
       <button type="button" class="btn-ghost" id="admin-add">Novo item</button>
       <button type="button" class="btn-primary" id="admin-save">Salvar banca</button>
     </div>
     <p id="admin-status" class="hint"></p>
     <div class="bench-settings">
-      <form id="store-profile" class="admin-pix">
-        <h3>A loja</h3>
-        <label>Nome<input name="name" value="${esc(store.name || '')}" maxlength="80" required /></label>
-        <label>Cidade<input name="city" value="${esc(store.city || '')}" maxlength="80" required /></label>
-        <label>Telefone<input name="phone" value="${esc(store.phone || '')}" maxlength="30" /></label>
-        <label>WhatsApp, só números<input name="whatsapp" value="${esc(store.whatsapp || '')}" maxlength="20" /></label>
-        <button type="submit" class="btn-primary">Salvar loja</button>
-      </form>
-      <form id="admin-pix" class="admin-pix">
-        <h3>Pix da banca</h3>
-        <label>Nome da conta<input name="name" value="${esc(pix.name || '')}" maxlength="80" /></label>
-        <label>Chave Pix<input name="key" value="${esc(pix.key || '')}" maxlength="120" /></label>
-        <label>Tipo
-          <select name="type">
-            ${['e-mail', 'telefone', 'CPF', 'aleatória'].map((type) => `<option${(pix.type || 'e-mail') === type ? ' selected' : ''}>${type}</option>`).join('')}
-          </select>
-        </label>
-        <button type="submit" class="btn-primary">Salvar Pix</button>
-      </form>
+      <section class="bench-setting${state.settingsOpen === 'store' ? ' is-open' : ''}">
+        <button type="button" class="bench-setting-btn" data-settings="store" aria-expanded="${state.settingsOpen === 'store' ? 'true' : 'false'}">
+          <span class="bench-setting-kicker">A loja</span>
+          <strong>${esc(store.name || 'Loja')}</strong>
+          <span>${esc(store.city || 'Cidade')}</span>
+        </button>
+        <form id="store-profile" class="admin-pix"${state.settingsOpen === 'store' ? '' : ' hidden'}>
+          <label>Nome<input name="name" value="${esc(store.name || '')}" maxlength="80" required /></label>
+          <label>Cidade<input name="city" value="${esc(store.city || '')}" maxlength="80" required /></label>
+          <label>Telefone<input name="phone" value="${esc(store.phone || '')}" maxlength="30" /></label>
+          <label>WhatsApp, só números<input name="whatsapp" value="${esc(store.whatsapp || '')}" maxlength="20" /></label>
+          <button type="submit" class="btn-primary">Salvar loja</button>
+        </form>
+      </section>
+      <section class="bench-setting${state.settingsOpen === 'pix' ? ' is-open' : ''}">
+        <button type="button" class="bench-setting-btn" data-settings="pix" aria-expanded="${state.settingsOpen === 'pix' ? 'true' : 'false'}">
+          <span class="bench-setting-kicker">Pix da banca</span>
+          <strong>${esc(pix.name || 'Conta Pix')}</strong>
+          <span>${pix.key ? 'Chave cadastrada' : 'Ainda sem chave'}</span>
+        </button>
+        <form id="admin-pix" class="admin-pix"${state.settingsOpen === 'pix' ? '' : ' hidden'}>
+          <label>Nome da conta<input name="name" value="${esc(pix.name || '')}" maxlength="80" /></label>
+          <label>Chave Pix<input name="key" value="${esc(pix.key || '')}" maxlength="120" /></label>
+          <label>Tipo
+            <select name="type">
+              ${['e-mail', 'telefone', 'CPF', 'aleatória'].map((type) => `<option${(pix.type || 'e-mail') === type ? ' selected' : ''}>${type}</option>`).join('')}
+            </select>
+          </label>
+          <button type="submit" class="btn-primary">Salvar Pix</button>
+        </form>
+      </section>
     </div>
     <div class="bench-list">${(adminDraft || []).map(benchRow).join('')}</div>
   </div>`;
   window.scrollTo(0, y);
+  applyDualSideSize(main);
+  syncBenchHeights(main);
 }
 function placeDestaque(p) {
   if (!p.dualWhere) return;
@@ -3001,7 +3134,11 @@ async function boot() {
   };
   document.getElementById('cat-prev').addEventListener('click', () => nudgeCat(-1));
   document.getElementById('cat-next').addEventListener('click', () => nudgeCat(1));
-  window.addEventListener('resize', syncCatOverflow);
+  window.addEventListener('resize', () => {
+    syncCatOverflow();
+    applyDualSideSize();
+    syncBenchHeights();
+  });
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(syncCatOverflow);
   document.getElementById('catlinks').addEventListener('click', (e) => {
     const a = e.target.closest('a');
@@ -3084,6 +3221,23 @@ async function boot() {
     }
     if (e.target.closest('[data-account-back]')) {
       renderOrdersList();
+      return;
+    }
+    const pickCat = e.target.closest('[data-pick-cat]');
+    if (pickCat) {
+      syncHarvestFromDom();
+      state.pickCat = pickCat.dataset.pickCat || '';
+      paintTriage();
+      return;
+    }
+    const haveDec = e.target.closest('[data-have-dec]');
+    if (haveDec) {
+      nudgeHave(haveDec.closest('[data-pick-row]'), -1);
+      return;
+    }
+    const haveInc = e.target.closest('[data-have-inc]');
+    if (haveInc) {
+      nudgeHave(haveInc.closest('[data-pick-row]'), 1);
       return;
     }
     if (e.target.closest('[data-pick-all]')) {
@@ -3218,10 +3372,6 @@ async function boot() {
   });
   document.getElementById('orders-screen').addEventListener('input', (e) => {
     if (e.target.matches('[data-lab-field]')) scheduleLabSave();
-    if (e.target.matches('[data-have]')) {
-      paintShort(e.target.closest('[data-pick-row]'));
-      scheduleStock(e.target);
-    }
   });
   document.getElementById('orders-screen').addEventListener('change', async (e) => {
     if (e.target.matches('[data-lab-field]')) {
@@ -3231,14 +3381,16 @@ async function boot() {
     try {
       if (e.target.matches('[data-pick]')) {
         const row = e.target.closest('[data-pick-row]');
-        if (row) row.classList.toggle('is-on', e.target.checked);
-        const have = row && row.querySelector('[data-have]');
+        if (row) {
+          paintPickRow(row);
+          state.harvest[e.target.dataset.pick] = { on: e.target.checked, have: pickHave(row) };
+        }
         refreshSepararButton();
         await triagePost({
           op: 'stock',
           productId: e.target.dataset.pick,
           on: e.target.checked,
-          have: have ? Number(have.value) || 0 : 0,
+          have: row ? pickHave(row) : 0,
         });
         return;
       }
@@ -3444,6 +3596,20 @@ async function boot() {
     } else paintBenchPreview(index);
   });
   document.getElementById('orders-screen').addEventListener('click', (e) => {
+    const settingsBtn = e.target.closest('[data-settings]');
+    if (settingsBtn) {
+      const key = settingsBtn.dataset.settings;
+      state.settingsOpen = state.settingsOpen === key ? '' : key;
+      document.querySelectorAll('.bench-setting').forEach((box) => {
+        const btn = box.querySelector('[data-settings]');
+        const form = box.querySelector('form');
+        const open = btn && btn.dataset.settings === state.settingsOpen;
+        box.classList.toggle('is-open', open);
+        if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (form) form.hidden = !open;
+      });
+      return;
+    }
     const benchOpen = e.target.closest('[data-bench-open]');
     if (benchOpen) {
       const index = Number(benchOpen.dataset.benchOpen);
